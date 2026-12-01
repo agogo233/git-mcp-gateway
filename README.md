@@ -45,7 +45,7 @@
 2. 在 `config/server.yaml` 设 `session_network: git-mcp-egress`、`egress_proxy: egress-proxy:3128`；
 3. 在 `deploy/egress-proxy/squid.conf` 的 `allowed_domains` 按需增删站点。
 
-会话容器只接入内网（无直连出口），SSH/HTTPS 全部经代理出站；会话镜像已内置 `proxytunnel` 客户端。
+会话容器只接入内网（无直连出口），SSH/HTTPS 全部经代理出站；会话镜像已内置 `corkscrew` 隧道客户端。
 
 ## 目录结构
 

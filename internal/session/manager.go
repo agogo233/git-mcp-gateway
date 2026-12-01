@@ -15,6 +15,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 
 	"github.com/local/git-mcp-gateway/internal/config"
@@ -108,13 +109,16 @@ func (m *Manager) create(ctx context.Context, sessionID, repoID, user, hostRepoP
 	}
 	// When an egress allowlist proxy is configured, route SSH and HTTPS through
 	// it so a session container can only reach the code-hosting endpoints the
-	// proxy permits. The image must ship a CONNECT-capable client (proxytunnel
-	// or corkscrew) for the SSH ProxyCommand to work.
+	// proxy permits. corkscrew (in the session image) carries the SSH tunnel.
 	if p := cfg.Server.EgressProxy; p != "" {
+		host, port := p, "3128"
+		if i := strings.LastIndex(p, ":"); i > 0 {
+			host, port = p[:i], p[i+1:]
+		}
 		env = append(env,
 			"HTTP_PROXY=http://"+p,
 			"HTTPS_PROXY=http://"+p,
-			"GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=yes -o ProxyCommand='proxytunnel -p "+p+" -d %h:%p'",
+			"GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=yes -o ProxyCommand='corkscrew "+host+" "+port+" %h %p 0'",
 		)
 	}
 	cpus := cfg.Server.SessionCPUs
@@ -264,7 +268,7 @@ func (m *Manager) Ping(ctx context.Context) error {
 // warn when an egress-restricted session_network is configured but missing, so
 // it fails loudly instead of every git operation erroring later.
 func (m *Manager) NetworkExists(ctx context.Context, name string) error {
-	_, err := m.cli.NetworkInspect(ctx, name)
+	_, err := m.cli.NetworkInspect(ctx, name, network.InspectOptions{})
 	return err
 }
 
