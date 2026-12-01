@@ -90,6 +90,20 @@ func main() {
 			Result: "error", Detail: "docker daemon unreachable at startup: " + err.Error()})
 	}
 	cancelPing()
+
+	// When an egress-restricted session network is configured, fail loudly if it
+	// is missing: otherwise every git operation would error out only at call
+	// time, which is far harder to diagnose.
+	if n := cfg.Server.SessionNetwork; n != "" {
+		netCtx, cancelNet := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := sessMgr.NetworkExists(netCtx, n); err != nil {
+			auditLog.Log(audit.Event{Actor: "system", ActorType: "system", Event: "session",
+				Result: "error",
+				Detail: fmt.Sprintf("configured session network %q not found; git operations will fail until it is created: %s", n, err)})
+		}
+		cancelNet()
+	}
+
 	orphans, err := sessMgr.KillOrphans(context.Background())
 	if err != nil {
 		auditLog.Log(audit.Event{Actor: "system", ActorType: "system", Event: "session",

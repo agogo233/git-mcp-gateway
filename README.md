@@ -37,6 +37,16 @@
 8. **内存加固**：私钥明文即用即弃、用后置零；部署要求禁用 swap、关闭 core dump。
 9. **持久工作区 + 仓库互斥锁**：仓库目录长期保留，同一仓库同一时刻只允许一个会话容器操作（工具编排全程持锁，管理台可强制解锁）。
 
+## 出站白名单（可选加固，默认关闭）
+
+默认会话容器走 Docker 默认网络、可自由出站。如需“只放行代码托管站点”，可启用内网 + 白名单正向代理：
+
+1. `docker compose -f deploy/docker-compose.yml up -d --profile egress`（创建内网 `git-mcp-egress` 与 `egress-proxy`）；
+2. 在 `config/server.yaml` 设 `session_network: git-mcp-egress`、`egress_proxy: egress-proxy:3128`；
+3. 在 `deploy/egress-proxy/squid.conf` 的 `allowed_domains` 按需增删站点。
+
+会话容器只接入内网（无直连出口），SSH/HTTPS 全部经代理出站；会话镜像已内置 `proxytunnel` 客户端。
+
 ## 目录结构
 
 ```

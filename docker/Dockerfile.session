@@ -3,7 +3,11 @@
 # is bind-mounted per session by the gateway.
 FROM alpine:3.20
 
-RUN apk add --no-cache git openssh-client ca-certificates \
+# proxytunnel provides the CONNECT tunnel the gateway uses for egress allowlist
+# proxying (GIT_SSH_COMMAND ProxyCommand). corkscrew is a drop-in alternative.
+# known_hosts pin github.com/ssh.github.com; a corporate github_host must have
+# its host key added here (StrictHostKeyChecking=yes fails otherwise).
+RUN apk add --no-cache git openssh-client ca-certificates proxytunnel \
  && addgroup -g 1000 gitmcp \
  && adduser -D -u 1000 -G gitmcp gitmcp \
  && mkdir -p /home/gitmcp/.ssh /ssh-agent \

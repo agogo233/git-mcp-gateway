@@ -11,3 +11,8 @@ server:
   session_memory_mb: 512                 # 会话容器内存限额（MB）
   session_cpus: 1                        # 会话容器 CPU 限额
   session_pids: 128                      # 会话容器进程数限额
+  # 出站白名单（默认关闭；留空即保持默认网络、直连互联网）。
+  # 启用：把会话容器接入一条内网并经允许名单代理出站，需配套部署 egress-proxy
+  # 并在 server.yaml 同时设置下面两项（见 deploy/docker-compose.yml 的 egress profile）。
+  session_network: ""                    # 会话容器接入的 docker 网络（内网，如 git-mcp-egress）
+  egress_proxy: ""                       # 允许名单代理地址（如 egress-proxy:3128）；SSH/HTTPS 经此出站

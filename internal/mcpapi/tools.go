@@ -239,6 +239,9 @@ func (c *callCtx) runGit(ctx context.Context, repoID, action string, localRead b
 		s.Audit.Log(audit.Event{Actor: c.user(), ActorType: "user", Event: "tool",
 			Repo: repoID, Session: c.sid(), Credential: grant.Credential, Result: "ok",
 			Detail: "workspace cloned"})
+		// The workspace is now cloned: report the current state to the command
+		// builder so it does not assume a fresh (or already-cloned) directory.
+		cloned = true
 	}
 
 	cmd, err := build(cloned)
@@ -359,7 +362,7 @@ func (s *Server) initTools() {
 
 		repoTool("git_create_branch",
 			"Create a new branch (optionally from a start point).",
-			config.ActionClone,
+			config.ActionPush,
 			objSchema(map[string]any{
 				"repo": repoProp(), "name": strProp("new branch name"), "from": strProp("optional start point"),
 			}, "repo", "name"),

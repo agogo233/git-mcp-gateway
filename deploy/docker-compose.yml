@@ -46,7 +46,30 @@ services:
     networks:
       - opencode-net
 
+  # OPTIONAL egress allowlist proxy (default-off).
+  # Brings up an internal, egress-restricted network plus a domain-allowlist
+  # proxy. Enable with:  docker compose up -d --profile egress
+  # To actually restrict sessions, ALSO set in server.yaml:
+  #   session_network: git-mcp-egress
+  #   egress_proxy:    egress-proxy:3128
+  # Session containers then join git-mcp-egress (no direct internet) and their
+  # SSH/HTTPS is tunnelled through this proxy, which only permits the
+  # code-hosting endpoints listed in egress-proxy/squid.conf.
+  egress-proxy:
+    image: ubuntu/squid:7.2-26.04_stable
+    profiles: [egress]
+    restart: unless-stopped
+    networks:
+      - git-mcp-egress   # internal: sessions reach only the proxy
+      - git-mcp-out      # provides the proxy's outbound route
+    volumes:
+      - ./egress-proxy/squid.conf:/etc/squid/squid.conf:ro
+
 networks:
   opencode-net:
     external: true
     name: opencode-net
+  git-mcp-egress:
+    internal: true        # no route to the outside; sessions reach only the proxy
+  git-mcp-out:
+    # ordinary bridge network that gives the egress proxy its outbound route

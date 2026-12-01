@@ -55,6 +55,8 @@ type Server struct {
 	SessionMemoryMB    int           `yaml:"session_memory_mb"`     // session container memory limit (MB)
 	SessionCPUs        float64       `yaml:"session_cpus"`          // session container CPU limit
 	SessionPids        int64         `yaml:"session_pids"`          // session container pids limit
+	SessionNetwork     string        `yaml:"session_network"`       // docker network for session containers; when set, it should be an internal egress-restricted network
+	EgressProxy        string        `yaml:"egress_proxy"`          // allowlist proxy address, e.g. "egress-proxy:3128"; empty disables SSH/HTTP proxying
 }
 
 // User is a human/automation account that calls the gateway with a Bearer token.
@@ -408,6 +410,12 @@ func defaults(s *Server) {
 
 // Validate enforces the invariants documented in the design.
 func (c *Config) Validate() error {
+	// An egress proxy only restricts sessions when they also join an
+	// egress-restricted network; the proxy alone (default bridge) is a no-op,
+	// so refuse the silently-ineffective combination.
+	if c.Server.EgressProxy != "" && c.Server.SessionNetwork == "" {
+		return fmt.Errorf("server: egress_proxy is set but session_network is empty; set session_network to an egress-restricted network for the proxy to take effect")
+	}
 	if c.WorkspaceRoot == "" || !filepath.IsAbs(c.WorkspaceRoot) {
 		return fmt.Errorf("workspace_root must be an absolute path")
 	}

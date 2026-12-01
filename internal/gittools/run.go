@@ -4,6 +4,7 @@ package gittools
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -39,6 +40,30 @@ var remoteWriteSubcommands = map[string]bool{
 	"prune": true, "set-head": true, "set-branches": true,
 }
 
+// remoteURLRe matches a host that ends in an alphabetic top-level domain and
+// is immediately followed by ":" or "/". This is the shape of an scp-like
+// remote ("github.com:org/repo") or an authority ("github.com/org"), while
+// ordinary refspecs ("HEAD:main", "v1.2:refs/heads/x") and dotted branch
+// names without a TLD ("release.1/beta") never match.
+var remoteURLRe = regexp.MustCompile(`^[A-Za-z0-9.-]+\.[A-Za-z]{2,}[:/]`)
+
+// remoteIPRe matches an scp-like remote whose host is a bare IPv4 address
+// ("10.0.0.5:repo"), which remoteURLRe (alphabetic TLD only) would miss.
+var remoteIPRe = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}[:/]`)
+
+// isRemoteURL reports whether a token looks like a git remote URL rather than
+// a remote name, ref or refspec. Such tokens are refused on the network
+// subcommands so run_git cannot point at an arbitrary repository.
+func isRemoteURL(a string) bool {
+	if strings.Contains(a, "://") {
+		return true
+	}
+	if strings.Contains(a, "@") && strings.Contains(a, ":") {
+		return true
+	}
+	return remoteURLRe.MatchString(a) || remoteIPRe.MatchString(a)
+}
+
 // CheckRunArgs validates an agent-supplied git invocation. Only known
 // subcommands are allowed, dangerous flags are rejected everywhere, and
 // force/delete-style refspecs are refused.
@@ -64,6 +89,13 @@ func CheckRunArgs(args []string) error {
 		if forbiddenArgs[a] {
 			return fmt.Errorf("argument %q is not allowed", a)
 		}
+		// The exact-token deny above cannot catch `=`-suffixed forms of
+		// exec-style options, so those are rejected by prefix.
+		if strings.HasPrefix(a, "--upload-pack=") ||
+			strings.HasPrefix(a, "--receive-pack=") ||
+			strings.HasPrefix(a, "--exec=") {
+			return fmt.Errorf("argument %q is not allowed", a)
+		}
 		switch sub {
 		case "push":
 			// force-push via flag or "+" refspec, and delete-style refspecs,
@@ -75,11 +107,33 @@ func CheckRunArgs(args []string) error {
 			if strings.HasPrefix(a, "--force-with-lease") || a == "--mirror" || a == "--prune" {
 				return fmt.Errorf("argument %q is not allowed", a)
 			}
+			if !strings.HasPrefix(a, "-") && isRemoteURL(a) {
+				return fmt.Errorf("remote url %q is not allowed (origin only)", a)
+			}
 		case "fetch":
 			// force-fetching ("+" refspec) rewrites local remote-tracking
 			// refs; the plain fetch tools already cover the safe cases.
 			if strings.HasPrefix(a, "+") {
 				return fmt.Errorf("force refspec %q is not allowed", a)
+			}
+			if !strings.HasPrefix(a, "-") && isRemoteURL(a) {
+				return fmt.Errorf("remote url %q is not allowed (origin only)", a)
+			}
+		case "pull":
+			// fast-forward pull may only target the registered remote.
+			if !strings.HasPrefix(a, "-") && isRemoteURL(a) {
+				return fmt.Errorf("remote url %q is not allowed (origin only)", a)
+			}
+		case "grep":
+			// -O / --open-files-in-pager spawn an external pager command,
+			// which would be arbitrary code execution inside the container.
+			if a == "-O" || strings.HasPrefix(a, "--open-files-in-pager") {
+				return fmt.Errorf("argument %q is not allowed", a)
+			}
+		case "rebase":
+			// -x / --exec run an arbitrary command after each commit.
+			if a == "-x" {
+				return fmt.Errorf("argument %q is not allowed", a)
 			}
 		case "remote":
 			// keep git remote read-only: the first non-flag argument selects
@@ -119,13 +173,73 @@ func RequiredAction(args []string) string {
 		return config.ActionRead
 	}
 	switch args[1] {
-	case "add", "commit", "push", "merge", "rebase", "cherry-pick", "revert", "stash":
+	case "add", "commit", "push", "merge", "rebase", "cherry-pick", "revert":
 		return config.ActionPush
 	case "pull", "fetch", "checkout", "switch", "restore":
 		return config.ActionClone
+	case "branch":
+		return branchAction(args)
+	case "tag":
+		return tagAction(args)
+	case "stash":
+		return stashAction(args)
 	default:
 		return config.ActionRead
 	}
+}
+
+// branchAction classifies `git branch`: listing/filtering forms are reads,
+// while naming a branch (create) or renaming is a write.
+func branchAction(args []string) string {
+	listFlags := map[string]bool{
+		"-a": true, "--all": true, "-r": true, "--remotes": true,
+		"-l": true, "--list": true, "-v": true, "-vv": true, "--verbose": true,
+		"--show-current": true, "--contains": true, "--no-contains": true,
+		"--merged": true, "--no-merged": true, "--points-at": true,
+		"--format": true, "--column": true, "--sort": true,
+	}
+	nonFlag := false
+	for _, a := range args[2:] {
+		if listFlags[a] {
+			return config.ActionRead
+		}
+		if !strings.HasPrefix(a, "-") {
+			nonFlag = true
+		}
+	}
+	if nonFlag {
+		return config.ActionPush
+	}
+	return config.ActionRead
+}
+
+// tagAction classifies `git tag`: listing forms are reads, naming a tag
+// (create/annotate) is a write.
+func tagAction(args []string) string {
+	for _, a := range args[2:] {
+		if a == "-l" || a == "--list" {
+			return config.ActionRead
+		}
+		if !strings.HasPrefix(a, "-") {
+			return config.ActionPush
+		}
+	}
+	return config.ActionRead
+}
+
+// stashAction classifies `git stash`: inspecting entries is a read, mutating
+// the working tree (push/pop/apply, or the no-subcommand stash) is a write.
+func stashAction(args []string) string {
+	for _, a := range args[2:] {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		if a == "list" || a == "show" {
+			return config.ActionRead
+		}
+		return config.ActionPush
+	}
+	return config.ActionPush
 }
 
 // ValidateRefName guards branch/tag names supplied by agents.

@@ -210,6 +210,20 @@ grants:
 	}
 }
 
+func TestValidateEgressProxyRequiresSessionNetwork(t *testing.T) {
+	dir, clean := baseConfig(validUsers, validGrants, validRepos)
+	defer clean()
+	write(dir, "server.yaml", "server:\n  egress_proxy: egress-proxy:3128\n")
+	if _, err := Load(dir); err == nil {
+		t.Fatal("expected validation error when egress_proxy is set without session_network")
+	}
+	// both set (or both unset) must load fine
+	write(dir, "server.yaml", "server:\n  session_network: git-mcp-egress\n  egress_proxy: egress-proxy:3128\n")
+	if _, err := Load(dir); err != nil {
+		t.Fatalf("expected valid config with both egress keys set, got %v", err)
+	}
+}
+
 func TestUpdateDeepCopyIsolation(t *testing.T) {
 	dir, clean := baseConfig(validUsers, validGrants, validRepos)
 	defer clean()

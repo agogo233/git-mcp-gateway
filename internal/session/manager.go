@@ -35,6 +35,11 @@ type Active struct {
 	User      string
 	Container string
 	LastUsed  time.Time
+	// Agent records whether the container was created with the session
+	// ssh-agent socket mounted. A session that starts credential-free can
+	// later need credentials, so this capability is tracked to trigger a
+	// rebuild when the agent is required but the live container lacks it.
+	Agent bool
 }
 
 // Manager talks to the Docker daemon and tracks live session containers.
@@ -67,7 +72,16 @@ func (m *Manager) EnsureContainer(ctx context.Context, sessionID, repoID, user, 
 	if a, ok := m.live[key(sessionID, repoID)]; ok {
 		a.LastUsed = time.Now()
 		id := a.Container
+		agentMissing := agentSocket != "" && !a.Agent
 		m.mu.Unlock()
+		// A session that first ran credential-free must be able to gain
+		// credentials: when the agent socket is now required but the live
+		// container was created without it, rebuild the container so the
+		// socket and SSH_AUTH_SOCK are actually present.
+		if agentMissing {
+			m.Destroy(ctx, sessionID, repoID)
+			return m.create(ctx, sessionID, repoID, user, hostRepoPath, agentSocket, cfg)
+		}
 		// make sure it is still running
 		if _, err := m.cli.ContainerInspect(ctx, id); err != nil {
 			m.forget(sessionID, repoID)
@@ -91,6 +105,17 @@ func (m *Manager) create(ctx context.Context, sessionID, repoID, user, hostRepoP
 	}
 	if agentSocket != "" {
 		env = append(env, "SSH_AUTH_SOCK="+"/ssh-agent/agent.sock")
+	}
+	// When an egress allowlist proxy is configured, route SSH and HTTPS through
+	// it so a session container can only reach the code-hosting endpoints the
+	// proxy permits. The image must ship a CONNECT-capable client (proxytunnel
+	// or corkscrew) for the SSH ProxyCommand to work.
+	if p := cfg.Server.EgressProxy; p != "" {
+		env = append(env,
+			"HTTP_PROXY=http://"+p,
+			"HTTPS_PROXY=http://"+p,
+			"GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=yes -o ProxyCommand='proxytunnel -p "+p+" -d %h:%p'",
+		)
 	}
 	cpus := cfg.Server.SessionCPUs
 	if cpus <= 0 {
@@ -120,6 +145,12 @@ func (m *Manager) create(ctx context.Context, sessionID, repoID, user, hostRepoP
 			PidsLimit: sessionPidsLimit(cfg.Server.SessionPids),
 		},
 	}
+	// Optional egress restriction: attach the session container to a dedicated
+	// (typically internal) network instead of the default bridge. When empty the
+	// default bridge network is used, preserving the current behaviour.
+	if n := cfg.Server.SessionNetwork; n != "" {
+		hc.NetworkMode = container.NetworkMode(n)
+	}
 	// Local-read sessions carry no SSH agent: only attach the socket when the
 	// session actually needs credentials.
 	if agentSocket != "" {
@@ -137,6 +168,7 @@ func (m *Manager) create(ctx context.Context, sessionID, repoID, user, hostRepoP
 	m.live[key(sessionID, repoID)] = &Active{
 		SessionID: sessionID, Repo: repoID, User: user,
 		Container: created.ID, LastUsed: time.Now(),
+		Agent: agentSocket != "",
 	}
 	m.mu.Unlock()
 	return created.ID, nil
@@ -225,6 +257,14 @@ func (m *Manager) Get(sessionID, repoID string) (Active, bool) {
 // Ping verifies the Docker daemon is reachable (startup fail-fast).
 func (m *Manager) Ping(ctx context.Context) error {
 	_, err := m.cli.Ping(ctx)
+	return err
+}
+
+// NetworkExists reports whether a Docker network is present. Used at startup to
+// warn when an egress-restricted session_network is configured but missing, so
+// it fails loudly instead of every git operation erroring later.
+func (m *Manager) NetworkExists(ctx context.Context, name string) error {
+	_, err := m.cli.NetworkInspect(ctx, name)
 	return err
 }
 
