@@ -171,7 +171,7 @@ func (c *callCtx) runClone(ctx context.Context, repoID, url, account string) (st
 	defer s.Repos.Release(repoID, c.sid())
 
 	// Already a valid clone: refresh instead of re-downloading.
-	if perr := s.Repos.Precheck(repoID); perr == nil {
+	if _, perr := s.Repos.Precheck(repoID); perr == nil {
 		out, code, execErr := s.execGit(ctx, repoID, account, acct, []string{"git", "fetch", "--all", "--prune"})
 		if execErr != nil {
 			return "", execErr
