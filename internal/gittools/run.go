@@ -95,6 +95,13 @@ func CheckRunArgs(args []string) error {
 			strings.HasPrefix(a, "--exec=") {
 			return fmt.Errorf("argument %q is not allowed", a)
 		}
+		// --repo=<url> selects an arbitrary remote while looking like a flag,
+		// so the URL-shaped-argument check below never sees it. The network
+		// subcommands may only ever talk to origin.
+		if (sub == "push" || sub == "fetch" || sub == "pull") &&
+			(a == "--repo" || strings.HasPrefix(a, "--repo=")) {
+			return fmt.Errorf("argument %q is not allowed (origin only)", a)
+		}
 		switch sub {
 		case "push":
 			// force-push via flag or "+" refspec, and delete-style refspecs,
@@ -123,10 +130,36 @@ func CheckRunArgs(args []string) error {
 			if !strings.HasPrefix(a, "-") && isRemoteURL(a) {
 				return fmt.Errorf("remote url %q is not allowed (origin only)", a)
 			}
+		case "diff":
+			// --no-index diffs files outside the repository: it would let an
+			// agent read any file the gateway process can see (e.g. its own
+			// environment). Repository diffs stay allowed.
+			if a == "--no-index" {
+				return fmt.Errorf("argument %q is not allowed", a)
+			}
+		case "commit":
+			// -F/--file read the commit message from an arbitrary host file;
+			// -m stays allowed. Prefix match also catches the attached short
+			// form "-F<path>", the only -F-style short flag commit has.
+			if strings.HasPrefix(a, "-F") || a == "--file" || strings.HasPrefix(a, "--file=") {
+				return fmt.Errorf("argument %q is not allowed", a)
+			}
 		case "grep":
 			// -O / --open-files-in-pager spawn an external pager command,
-			// which would be arbitrary code execution on the host.
-			if a == "-O" || strings.HasPrefix(a, "--open-files-in-pager") {
+			// which would be arbitrary code execution on the host. -f/--file
+			// would read match patterns from an arbitrary host file (prefix
+			// match catches the attached form "-f<path>"); --no-index is
+			// defence in depth on top of the diff case.
+			if a == "-O" || strings.HasPrefix(a, "--open-files-in-pager") ||
+				strings.HasPrefix(a, "-f") || a == "--file" || strings.HasPrefix(a, "--file=") ||
+				a == "--no-index" {
+				return fmt.Errorf("argument %q is not allowed", a)
+			}
+		case "blame":
+			// --contents pretends an arbitrary host file is the working-tree
+			// version and blames it, so unmatched lines leak the file's
+			// content into the tool output.
+			if a == "--contents" || strings.HasPrefix(a, "--contents=") {
 				return fmt.Errorf("argument %q is not allowed", a)
 			}
 		case "rebase":

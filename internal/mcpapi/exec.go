@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/local/git-mcp-gateway/internal/audit"
@@ -32,13 +33,23 @@ func (s *Server) execGit(ctx context.Context, repoID, account string, acct confi
 	}
 	e := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 	e.Dir = abs
-	env := os.Environ()
+	// Hand the child only what it needs: the master key (which unlocks every
+	// account's private key) must never reach a git subprocess, and git's own
+	// global/system config is cut off so leftover host files cannot influence
+	// behaviour (credential helpers, hooks, aliases).
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "GIT_MCP_MASTER_KEY=") ||
+			strings.HasPrefix(v, "GIT_CONFIG_GLOBAL=") ||
+			strings.HasPrefix(v, "GIT_CONFIG_SYSTEM=")
+	})
 	env = append(env,
 		"GIT_AUTHOR_NAME="+acct.DisplayName,
 		"GIT_AUTHOR_EMAIL="+acct.Email,
 		"GIT_COMMITTER_NAME="+acct.DisplayName,
 		"GIT_COMMITTER_EMAIL="+acct.Email,
 		"GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=yes",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
 	)
 	if acct.KeyFile != "" {
 		sock, err := s.ensureAccountAgent(account, acct)

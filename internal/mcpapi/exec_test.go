@@ -150,6 +150,9 @@ func TestExecGitInjectsIdentityAndAgentSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// the master key must be present in the gateway process itself, so the
+	// assertion below only passes if execGit really filters it out
+	t.Setenv("GIT_MCP_MASTER_KEY", base64.StdEncoding.EncodeToString(execTestMaster))
 
 	if _, err := srv.Repos.EnsureDir("acme/repo"); err != nil {
 		t.Fatal(err)
@@ -174,10 +177,14 @@ func TestExecGitInjectsIdentityAndAgentSocket(t *testing.T) {
 		"GIT_AUTHOR_NAME=Alice Work", "GIT_AUTHOR_EMAIL=work@corp.com",
 		"GIT_COMMITTER_NAME=Alice Work", "GIT_COMMITTER_EMAIL=work@corp.com",
 		"GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=yes",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 	} {
 		if !strings.Contains(env, want) {
 			t.Errorf("env missing %s:\n%s", want, env)
 		}
+	}
+	if strings.Contains(env, "GIT_MCP_MASTER_KEY") {
+		t.Errorf("master key leaked into git subprocess env:\n%s", env)
 	}
 	if sock == "" {
 		t.Fatalf("SSH_AUTH_SOCK not set:\n%s", env)

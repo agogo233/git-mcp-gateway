@@ -340,7 +340,7 @@ func (s *Server) listWorkspace(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			origin, _ := s.Repos.OriginURL(rel)
-			out = append(out, wsView{Path: filepath.ToSlash(rel), Origin: origin})
+			out = append(out, wsView{Path: filepath.ToSlash(rel), Origin: repo.SanitizeURL(origin)})
 		}
 		return nil
 	})
