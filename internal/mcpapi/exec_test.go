@@ -21,6 +21,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// execTestMaster is the fixed test-only master key. creds.GlobalMasterKey
+// caches the first value it sees process-wide (sync.Once), so every test in
+// this package must share one identical key.
+var execTestMaster = []byte(strings.Repeat("gmcp", 8)) // 32 bytes
+
 // newExecServer builds a server with a live agent pool and a real encrypted
 // account key, so execGit can run git end-to-end (against a fake git binary).
 // serverExtra is appended to the server: config block, e.g. to cap
@@ -31,11 +36,7 @@ func newExecServer(t *testing.T, serverExtra string) (*Server, *audit.Logger, st
 	dir, ws := t.TempDir(), t.TempDir()
 	sockDir, auditPath := t.TempDir(), filepath.Join(t.TempDir(), "audit.jsonl")
 
-	master := make([]byte, 32)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_MCP_MASTER_KEY", base64.StdEncoding.EncodeToString(master))
+	t.Setenv("GIT_MCP_MASTER_KEY", base64.StdEncoding.EncodeToString(execTestMaster))
 
 	keyPath := filepath.Join(dir, "work.age")
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -46,7 +47,7 @@ func newExecServer(t *testing.T, serverExtra string) (*Server, *audit.Logger, st
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, err := creds.Encrypt(master, pem.EncodeToMemory(block))
+	blob, err := creds.Encrypt(execTestMaster, pem.EncodeToMemory(block))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,7 @@ func TestExecGitInjectsIdentityAndAgentSocket(t *testing.T) {
 	srv, _, _ := newExecServer(t, "")
 	bin := t.TempDir()
 	out := filepath.Join(bin, "out.txt")
-	script := fmt.Sprintf("#!/bin/sh\nprintenv GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_SSH_COMMAND SSH_AUTH_SOCK > %q\n", out)
+	script := fmt.Sprintf("#!/bin/sh\nenv | grep -E '^(GIT_|SSH_AUTH_SOCK)' > %q\n", out)
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
