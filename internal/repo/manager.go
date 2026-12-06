@@ -1,5 +1,5 @@
-// Package repo manages the persistent workspace directories: repository
-// registration, remote consistency checks, health pre-checks and the
+// Package repo manages the persistent workspace directories: path resolution
+// against a mounted root, remote/host pre-checks, health repair and the
 // per-repository session mutex.
 package repo
 
@@ -22,7 +22,7 @@ import (
 var (
 	ErrNotCloned      = errors.New("workspace directory is not cloned yet")
 	ErrLocked         = errors.New("repository is busy in another session")
-	ErrRemoteMismatch = errors.New("workspace git remote does not match the registered GitHub repository")
+	ErrRemoteMismatch = errors.New("workspace git remote does not point at the configured host")
 )
 
 // LockState describes who currently holds a repository.
@@ -39,7 +39,7 @@ type Manager struct {
 	store *config.Store
 
 	mu    sync.Mutex
-	locks map[string]*LockState // key: repo id ("org/name")
+	locks map[string]*LockState // key: workspace-relative repo path
 }
 
 // New builds the manager.
@@ -47,67 +47,98 @@ func New(store *config.Store) *Manager {
 	return &Manager{store: store, locks: map[string]*LockState{}}
 }
 
-// Resolve maps a repo id to its host workspace path.
-func (m *Manager) Resolve(repoID string) (config.Repo, string, error) {
+// Resolve maps a workspace-relative repository path to its absolute host
+// path, refusing absolute paths and any form of directory traversal.
+func (m *Manager) Resolve(repo string) (string, error) {
 	cfg := m.store.Get()
-	r, ok := cfg.Repos[repoID]
-	if !ok {
-		return config.Repo{}, "", fmt.Errorf("unknown repo %q", repoID)
+	if !filepath.IsAbs(cfg.WorkspaceRoot) {
+		return "", fmt.Errorf("workspace root %q must be an absolute path", cfg.WorkspaceRoot)
 	}
-	dir, err := cfg.DirFor(repoID)
-	if err != nil {
-		return config.Repo{}, "", err
+	if repo == "" {
+		return "", errors.New("repo path must not be empty")
 	}
-	return r, filepath.Join(cfg.WorkspaceRoot, dir), nil
+	if filepath.IsAbs(repo) {
+		return "", fmt.Errorf("repo path %q must be relative to the workspace root", repo)
+	}
+	for _, seg := range strings.Split(repo, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("repo path %q must stay inside the workspace root", repo)
+		}
+	}
+	return filepath.Join(filepath.Clean(cfg.WorkspaceRoot), filepath.FromSlash(repo)), nil
 }
 
-// Precheck validates the persistent workspace before a session container is
-// created: registered path, cloned state, remote consistency and stale git
-// locks. It never mutates the workspace.
-func (m *Manager) Precheck(repoID string) error {
-	_, path, err := m.Resolve(repoID)
+// Precheck validates the persistent workspace before a git command runs: the
+// directory exists, is a clone, its origin points at the configured host and
+// there is no stale git lock. It returns the origin URL for callers that
+// need it and never mutates the workspace.
+func (m *Manager) Precheck(repo string) (string, error) {
+	path, err := m.Resolve(repo)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cfg := m.store.Get()
-	r := cfg.Repos[repoID]
-
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("workspace directory missing: %w", err)
+		return "", fmt.Errorf("workspace directory missing: %w", err)
 	}
 	gitDir := filepath.Join(path, ".git")
 	if _, err := os.Stat(gitDir); err != nil {
-		return ErrNotCloned
+		return "", ErrNotCloned
 	}
 	url, ok := readOriginURL(gitDir)
 	if !ok {
-		return fmt.Errorf("no origin remote configured in %s", gitDir)
+		return "", fmt.Errorf("no origin remote configured in %s", gitDir)
 	}
-	if !remoteMatches(url, cfg.Server.GitHubHost, r.GitHub) {
-		return fmt.Errorf("%w: origin=%s want %s", ErrRemoteMismatch, sanitizeURL(url), r.GitHub)
+	host, _, parseOK := gittools.ParseGitURL(url)
+	if !parseOK || !strings.EqualFold(host, cfg.Server.GitHubHost) {
+		return url, fmt.Errorf("%w: origin=%s want host %s", ErrRemoteMismatch, SanitizeURL(url), cfg.Server.GitHubHost)
 	}
 	if _, err := os.Stat(filepath.Join(gitDir, "index.lock")); err == nil {
-		return fmt.Errorf("stale .git/index.lock present; run the workspace repair tool first")
+		return url, fmt.Errorf("stale .git/index.lock present; run the workspace repair tool first")
 	}
-	return nil
+	return url, nil
 }
 
-// EnsureDir creates the workspace subdirectory (gateway runs with the
-// gitmcp uid and holds a read-write mount of the workspace root).
-func (m *Manager) EnsureDir(repoID string) (string, error) {
-	_, path, err := m.Resolve(repoID)
+// OriginURL returns the origin remote of a cloned workspace, if any.
+func (m *Manager) OriginURL(repo string) (string, bool) {
+	path, err := m.Resolve(repo)
+	if err != nil {
+		return "", false
+	}
+	url, ok := readOriginURL(filepath.Join(path, ".git"))
+	return url, ok
+}
+
+// Cloned reports whether the workspace is an initialized git repository
+// (directory plus .git present), independent of remote validity.
+func (m *Manager) Cloned(repo string) bool {
+	path, err := m.Resolve(repo)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
+// EnsureDir creates the clone target directory (the gateway runs with a
+// read-write mount of the workspace root).
+func (m *Manager) EnsureDir(repo string) (string, error) {
+	abs, err := m.Resolve(repo)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		return "", err
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return "", fmt.Errorf("workspace directory: %w", err)
 	}
-	return path, nil
+	return abs, nil
 }
 
-// FixWorkspace removes stale git lock files so the next session can proceed.
-func (m *Manager) FixWorkspace(repoID string) ([]string, error) {
-	_, path, err := m.Resolve(repoID)
+// FixWorkspace removes stale git lock files so the next command can proceed.
+func (m *Manager) FixWorkspace(repo string) ([]string, error) {
+	path, err := m.Resolve(repo)
 	if err != nil {
 		return nil, err
 	}
@@ -131,8 +162,8 @@ func (m *Manager) FixWorkspace(repoID string) ([]string, error) {
 // files. It is the admin console's only sanctioned big reset: it refuses to
 // run while a session holds the repository lock and cleans stale git lock
 // files first so the reset cannot fail on a dead process's leftovers.
-func (m *Manager) ResetWorkspace(repoID string, clean bool) ([]string, error) {
-	_, path, err := m.Resolve(repoID)
+func (m *Manager) ResetWorkspace(repo string, clean bool) ([]string, error) {
+	path, err := m.Resolve(repo)
 	if err != nil {
 		return nil, err
 	}
@@ -141,11 +172,11 @@ func (m *Manager) ResetWorkspace(repoID string, clean bool) ([]string, error) {
 	}
 	// Occupy the repository lock for the whole reset, so no session can
 	// start working in the workspace while it is being reset.
-	if err := m.TryLock(repoID, "admin-reset", "admin"); err != nil {
+	if err := m.TryLock(repo, "admin-reset", "admin"); err != nil {
 		return nil, fmt.Errorf("%w: unlock the session before resetting the workspace", ErrLocked)
 	}
-	defer m.Release(repoID, "admin-reset")
-	if _, err := m.FixWorkspace(repoID); err != nil {
+	defer m.Release(repo, "admin-reset")
+	if _, err := m.FixWorkspace(repo); err != nil {
 		return nil, err
 	}
 	cmds := [][]string{
@@ -170,37 +201,37 @@ func (m *Manager) ResetWorkspace(repoID string, clean bool) ([]string, error) {
 
 // TryLock acquires the repository mutex for a session. It fails immediately
 // when another live session holds the repository.
-func (m *Manager) TryLock(repoID, sessionID, user string) error {
+func (m *Manager) TryLock(repo, sessionID, user string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l, ok := m.locks[repoID]; ok && l.SessionID != sessionID {
+	if l, ok := m.locks[repo]; ok && l.SessionID != sessionID {
 		return fmt.Errorf("%w: held by session %s (user %s) since %s",
 			ErrLocked, l.SessionID, l.User, l.Acquired.Format(time.RFC3339))
 	}
 	now := time.Now()
-	if l, ok := m.locks[repoID]; ok && l.SessionID == sessionID {
+	if l, ok := m.locks[repo]; ok && l.SessionID == sessionID {
 		l.LastUsed = now
 		return nil
 	}
-	m.locks[repoID] = &LockState{Repo: repoID, SessionID: sessionID, User: user, Acquired: now, LastUsed: now}
+	m.locks[repo] = &LockState{Repo: repo, SessionID: sessionID, User: user, Acquired: now, LastUsed: now}
 	return nil
 }
 
 // Touch refreshes the last-used timestamp of a held lock.
-func (m *Manager) Touch(repoID string) {
+func (m *Manager) Touch(repo string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l, ok := m.locks[repoID]; ok {
+	if l, ok := m.locks[repo]; ok {
 		l.LastUsed = time.Now()
 	}
 }
 
 // Release drops the lock if it belongs to the given session.
-func (m *Manager) Release(repoID, sessionID string) {
+func (m *Manager) Release(repo, sessionID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l, ok := m.locks[repoID]; ok && l.SessionID == sessionID {
-		delete(m.locks, repoID)
+	if l, ok := m.locks[repo]; ok && l.SessionID == sessionID {
+		delete(m.locks, repo)
 	}
 }
 
@@ -216,13 +247,6 @@ func (m *Manager) ReleaseSession(sessionID string) []string {
 		}
 	}
 	return freed
-}
-
-// Restore re-registers a lock after a gateway restart (self-healing).
-func (m *Manager) Restore(repoID, sessionID, user string, acquired, lastUsed time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.locks[repoID] = &LockState{Repo: repoID, SessionID: sessionID, User: user, Acquired: acquired, LastUsed: lastUsed}
 }
 
 // Snapshot lists current locks (admin console).
@@ -249,6 +273,48 @@ func (m *Manager) Expire(ttl time.Duration) []LockState {
 	return out
 }
 
+// SetOrigin points a cloned workspace's origin at a host-validated URL, adding
+// the remote when it is missing. The caller is responsible for holding the
+// repository lock.
+func (m *Manager) SetOrigin(repo, url string) (string, error) {
+	cfg := m.store.Get()
+	host, _, ok := gittools.ParseGitURL(url)
+	if !ok || !strings.EqualFold(host, cfg.Server.GitHubHost) {
+		return "", fmt.Errorf("remote url host must be %s", cfg.Server.GitHubHost)
+	}
+	abs, err := m.Resolve(repo)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(abs, ".git")); err != nil {
+		return "", ErrNotCloned
+	}
+	var args []string
+	if _, has := m.OriginURL(repo); has {
+		args = []string{"git", "-C", abs, "remote", "set-url", "origin", url}
+	} else {
+		args = []string{"git", "-C", abs, "remote", "add", "origin", url}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := runGitOutput(ctx, args...)
+	if err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// runGitOutput runs a git command and returns its trimmed combined output.
+func runGitOutput(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	data, err := cmd.CombinedOutput()
+	out := strings.TrimSpace(string(data))
+	if err != nil {
+		return out, fmt.Errorf("git %s failed: %w", strings.Join(args[2:], " "), err)
+	}
+	return out, nil
+}
+
 // readOriginURL extracts the origin URL from a plain .git/config file without
 // pulling in an INI dependency.
 func readOriginURL(gitDir string) (string, bool) {
@@ -272,18 +338,8 @@ func readOriginURL(gitDir string) (string, bool) {
 	return "", false
 }
 
-// remoteMatches checks that a git remote URL points at the expected GitHub
-// repository over SSH or HTTPS. The URL authority is compared exactly (no
-// substring matching), so look-alike hosts cannot pass the check.
-func remoteMatches(url, host, repo string) bool {
-	uhost, upath, ok := gittools.ParseGitURL(url)
-	if !ok {
-		return false
-	}
-	return strings.EqualFold(uhost, host) && strings.EqualFold(upath, repo)
-}
-
-func sanitizeURL(url string) string {
+// SanitizeURL redacts any embedded credentials before a URL reaches the logs.
+func SanitizeURL(url string) string {
 	if i := strings.Index(url, "@"); i >= 0 {
 		return url[:i] + "@[redacted]"
 	}

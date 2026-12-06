@@ -16,6 +16,10 @@ func pingReq(sid string) *http.Request {
 	return postReq(sid, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
 }
 
+func unknownToolReq(sid string) *http.Request {
+	return postReq(sid, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}}`)
+}
+
 func postReq(sid, body string) *http.Request {
 	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
 	if sid != "" {
@@ -24,12 +28,10 @@ func postReq(sid, body string) *http.Request {
 	return req
 }
 
-func TestSessionActorBinding(t *testing.T) {
+func TestInitializeCreatesSession(t *testing.T) {
 	srv, tk := newTestServer(t)
-
-	// alice initializes → gets a session id
 	req := initReq("")
-	req.Header.Set("Authorization", "Bearer "+tk.alice)
+	req.Header.Set("Authorization", "Bearer "+tk.mcp)
 	rec := httptest.NewRecorder()
 	srv.handleMCP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -40,48 +42,20 @@ func TestSessionActorBinding(t *testing.T) {
 		t.Fatal("no session id returned")
 	}
 
-	// bob must not be able to reuse alice's session id
-	req2 := initReq(sid)
-	req2.Header.Set("Authorization", "Bearer "+tk.bob)
+	// the owner can ping the same session
+	req2 := pingReq(sid)
+	req2.Header.Set("Authorization", "Bearer "+tk.mcp)
 	rec2 := httptest.NewRecorder()
 	srv.handleMCP(rec2, req2)
-	if rec2.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-user initialize, got %d", rec2.Code)
-	}
-
-	// bob must not be able to call tools on alice's session
-	req3 := pingReq(sid)
-	req3.Header.Set("Authorization", "Bearer "+tk.bob)
-	rec3 := httptest.NewRecorder()
-	srv.handleMCP(rec3, req3)
-	if rec3.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-user tools/call, got %d", rec3.Code)
-	}
-
-	// bob must not be able to delete alice's session
-	req4 := httptest.NewRequest("DELETE", "/mcp", nil)
-	req4.Header.Set("Authorization", "Bearer "+tk.bob)
-	req4.Header.Set("Mcp-Session-Id", sid)
-	rec4 := httptest.NewRecorder()
-	srv.handleMCP(rec4, req4)
-	if rec4.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-user delete, got %d", rec4.Code)
-	}
-
-	// the rightful owner still works (ping succeeds on the same session)
-	req5 := pingReq(sid)
-	req5.Header.Set("Authorization", "Bearer "+tk.alice)
-	rec5 := httptest.NewRecorder()
-	srv.handleMCP(rec5, req5)
-	if rec5.Code != http.StatusOK {
-		t.Fatalf("owner ping failed: %d %s", rec5.Code, rec5.Body.String())
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("owner ping failed: %d %s", rec2.Code, rec2.Body.String())
 	}
 }
 
 func TestInitializeUnknownSessionCreatesNew(t *testing.T) {
 	srv, tk := newTestServer(t)
 	req := initReq("someone-elses-session")
-	req.Header.Set("Authorization", "Bearer "+tk.alice)
+	req.Header.Set("Authorization", "Bearer "+tk.mcp)
 	rec := httptest.NewRecorder()
 	srv.handleMCP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -94,10 +68,10 @@ func TestInitializeUnknownSessionCreatesNew(t *testing.T) {
 
 func TestInitializeSessionLimit(t *testing.T) {
 	srv, tk := newTestServer(t)
-	// the default limit is 4: the fifth initialize for one user is rejected
-	for i := 0; i < 4; i++ {
+	// the default limit is 8: the ninth initialize is rejected
+	for i := 0; i < 8; i++ {
 		req := initReq("")
-		req.Header.Set("Authorization", "Bearer "+tk.alice)
+		req.Header.Set("Authorization", "Bearer "+tk.mcp)
 		rec := httptest.NewRecorder()
 		srv.handleMCP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -105,10 +79,28 @@ func TestInitializeSessionLimit(t *testing.T) {
 		}
 	}
 	req := initReq("")
-	req.Header.Set("Authorization", "Bearer "+tk.alice)
+	req.Header.Set("Authorization", "Bearer "+tk.mcp)
 	rec := httptest.NewRecorder()
 	srv.handleMCP(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 on the fifth session, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 429 on the ninth session, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestToolsCallUnknownTool(t *testing.T) {
+	srv, tk := newTestServer(t)
+	// initialize to get a live session, then call a tool that does not exist
+	req := initReq("")
+	req.Header.Set("Authorization", "Bearer "+tk.mcp)
+	rec := httptest.NewRecorder()
+	srv.handleMCP(rec, req)
+	sid := rec.Header().Get("Mcp-Session-Id")
+
+	req2 := unknownToolReq(sid)
+	req2.Header.Set("Authorization", "Bearer "+tk.mcp)
+	rec2 := httptest.NewRecorder()
+	srv.handleMCP(rec2, req2)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "unknown tool") {
+		t.Fatalf("expected unknown-tool error, got %d %s", rec2.Code, rec2.Body.String())
 	}
 }

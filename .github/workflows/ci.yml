@@ -44,56 +44,29 @@ jobs:
           cache-from: type=gha,mode=max
           cache-to: type=gha,mode=max
 
-      - name: Build session image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: docker/Dockerfile.session
-          push: false
-          load: true
-          tags: git-mcp-session:ci
-          cache-from: type=gha,mode=max
-          cache-to: type=gha,mode=max
-
       - name: Smoke test gateway
         run: |
           set -e
           export GIT_MCP_MASTER_KEY=$(openssl rand -base64 32)
-          HASH=$(docker run --rm git-mcp-gateway:ci keytool hash -t ci-test-token)
+          HASH=$(docker run --rm git-mcp-gateway:ci keytool hash -t ci-mcp-token)
           HASH2=$(docker run --rm git-mcp-gateway:ci keytool hash -t ci-admin-token)
           mkdir -p ci-cfg
           cat > ci-cfg/server.yaml <<EOF
           server:
             addr: ":8443"
-            session_image: git-mcp-session:ci
             socket_dir: /tmp/gmcp/agents
             audit_file: /tmp/gmcp/audit.jsonl
-          EOF
-          cat > ci-cfg/users.yaml <<EOF
-          users:
-            alice:
-              token_hash: "$HASH"
-              name: Alice
-              email: alice@example.com
-          admin_token_hash: "$HASH2"
-          EOF
-          cat > ci-cfg/grants.yaml <<EOF
-          credentials:
-            k1:
-              repo: test/repo
-              readonly: false
-              key_file: /keys/k1.age
-          grants:
-            - user: alice
-              repo: test/repo
-              actions: [read, clone, push]
-              credential: k1
-          EOF
-          cat > ci-cfg/repos.yaml <<EOF
+            keys_dir: /keys
           workspace_root: /tmp/gmcp/ws
-          repos:
-            test/repo:
-              github: test/repo
+          EOF
+          cat > ci-cfg/accounts.yaml <<EOF
+          accounts:
+            work:
+              display_name: CI
+              email: ci@example.com
+              key_file: /keys/work.age
+          mcp_token_hash: "$HASH"
+          admin_token_hash: "$HASH2"
           EOF
           docker run -d --name gw -e GIT_MCP_MASTER_KEY -v "$PWD/ci-cfg:/etc/git-mcp-gateway:ro" -p 18443:8443 git-mcp-gateway:ci
           for i in $(seq 1 30); do
@@ -107,15 +80,3 @@ jobs:
           docker logs gw
           docker rm -f gw >/dev/null || true
           exit 1
-
-      - name: Smoke test session image (must contain no credentials)
-        run: |
-          set -e
-          docker run --rm git-mcp-session:ci sh -c 'git --version && ssh -V && test -s /home/gitmcp/.ssh/known_hosts'
-          MATCHES=$(docker run --rm git-mcp-session:ci sh -c 'find / -xdev -type f \( -name "id_ed25519" -o -name "id_rsa" -o -name "id_ecdsa" -o -name "*.age" -o -name "authorized_keys" \) 2>/dev/null' || true)
-          if [ -n "$MATCHES" ]; then
-            echo "session image must not contain credential files:"
-            echo "$MATCHES"
-            exit 1
-          fi
-          echo "session image credential scan passed"

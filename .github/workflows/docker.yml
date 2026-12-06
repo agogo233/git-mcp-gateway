@@ -35,20 +35,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Metadata (gateway)
-        id: meta_gw
+      - name: Metadata
+        id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest
-            type=sha
-
-      - name: Metadata (session)
-        id: meta_sess
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/git-mcp-session
           tags: |
             type=raw,value=latest
             type=sha
@@ -66,56 +57,29 @@ jobs:
           cache-from: type=gha,mode=max
           cache-to: type=gha,mode=max
 
-      - name: Build session (load)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: docker/Dockerfile.session
-          push: false
-          load: true
-          tags: git-mcp-session:ci
-          cache-from: type=gha,mode=max
-          cache-to: type=gha,mode=max
-
       - name: Smoke test gateway
         run: |
           set -e
           export GIT_MCP_MASTER_KEY=$(openssl rand -base64 32)
-          HASH=$(docker run --rm git-mcp-gateway:ci keytool hash -t ci-test-token)
+          HASH=$(docker run --rm git-mcp-gateway:ci keytool hash -t ci-mcp-token)
           HASH2=$(docker run --rm git-mcp-gateway:ci keytool hash -t ci-admin-token)
           mkdir -p ci-cfg
           cat > ci-cfg/server.yaml <<EOF
           server:
             addr: ":8443"
-            session_image: git-mcp-session:ci
             socket_dir: /tmp/gmcp/agents
             audit_file: /tmp/gmcp/audit.jsonl
-          EOF
-          cat > ci-cfg/users.yaml <<EOF
-          users:
-            alice:
-              token_hash: "$HASH"
-              name: Alice
-              email: alice@example.com
-          admin_token_hash: "$HASH2"
-          EOF
-          cat > ci-cfg/grants.yaml <<EOF
-          credentials:
-            k1:
-              repo: test/repo
-              readonly: false
-              key_file: /keys/k1.age
-          grants:
-            - user: alice
-              repo: test/repo
-              actions: [read, clone, push]
-              credential: k1
-          EOF
-          cat > ci-cfg/repos.yaml <<EOF
+            keys_dir: /keys
           workspace_root: /tmp/gmcp/ws
-          repos:
-            test/repo:
-              github: test/repo
+          EOF
+          cat > ci-cfg/accounts.yaml <<EOF
+          accounts:
+            work:
+              display_name: CI
+              email: ci@example.com
+              key_file: /keys/work.age
+          mcp_token_hash: "$HASH"
+          admin_token_hash: "$HASH2"
           EOF
           docker run -d --name gw -e GIT_MCP_MASTER_KEY -v "$PWD/ci-cfg:/etc/git-mcp-gateway:ro" -p 18443:8443 git-mcp-gateway:ci
           for i in $(seq 1 30); do
@@ -130,38 +94,16 @@ jobs:
           docker rm -f gw >/dev/null || true
           exit 1
 
-      - name: Smoke test session image (must contain no credentials)
-        run: |
-          set -e
-          docker run --rm git-mcp-session:ci sh -c 'git --version && ssh -V && test -s /home/gitmcp/.ssh/known_hosts'
-          MATCHES=$(docker run --rm git-mcp-session:ci sh -c 'find / -xdev -type f \( -name "id_ed25519" -o -name "id_rsa" -o -name "id_ecdsa" -o -name "*.age" -o -name "authorized_keys" \) 2>/dev/null' || true)
-          if [ -n "$MATCHES" ]; then
-            echo "session image must not contain credential files:"
-            echo "$MATCHES"
-            exit 1
-          fi
-          echo "session image credential scan passed"
-
       - name: Push gateway
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: docker/Dockerfile.gateway
           push: true
-          tags: ${{ steps.meta_gw.outputs.tags }}
-          labels: ${{ steps.meta_gw.outputs.labels }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
-          cache-from: type=gha,mode=max
-
-      - name: Push session
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: docker/Dockerfile.session
-          push: true
-          tags: ${{ steps.meta_sess.outputs.tags }}
-          labels: ${{ steps.meta_sess.outputs.labels }}
           cache-from: type=gha,mode=max
 
       - name: Show image sizes
@@ -183,18 +125,10 @@ jobs:
           retain_days: 30
           keep_minimum_runs: 10
 
-      - name: Delete old untagged GHCR packages (gateway)
+      - name: Delete old untagged GHCR packages
         uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5.0.0
         with:
-          package-name: git-mcp-gateway
-          package-type: container
-          min-versions-to-keep: 0
-          delete-only-untagged-versions: true
-
-      - name: Delete old untagged GHCR packages (session)
-        uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5.0.0
-        with:
-          package-name: git-mcp-session
+          package-name: ${{ github.event.repository.name }}
           package-type: container
           min-versions-to-keep: 0
           delete-only-untagged-versions: true

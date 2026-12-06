@@ -12,220 +12,129 @@ func write(dir, name, content string) {
 	}
 }
 
-func baseConfig(users, grants, repos string) (string, func()) {
+// baseConfig writes a minimal valid server.yaml + accounts.yaml pair.
+func baseConfig(accounts string) (string, func()) {
 	dir, err := os.MkdirTemp("", "gmcp-cfg")
 	if err != nil {
 		panic(err)
 	}
-	write(dir, "server.yaml", "server:\n  addr: \":8443\"\n  session_image: git-mcp-session:local\n")
-	write(dir, "users.yaml", users)
-	write(dir, "grants.yaml", grants)
-	write(dir, "repos.yaml", repos)
+	write(dir, "server.yaml", "server:\n  addr: \":8443\"\nworkspace_root: /srv/workspaces\n")
+	write(dir, "accounts.yaml", accounts)
 	return dir, func() { os.RemoveAll(dir) }
 }
 
-const validUsers = `users:
-  alice:
-    token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
-    name: Alice
-    email: alice@corp.com
+const validAccounts = `accounts:
+  work:
+    display_name: Alice Work
+    email: alice@work.com
+    key_file: /keys/work.age
+mcp_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 admin_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 `
 
-const validGrants = `credentials:
-  key-alice:
-    repo: org/proj1
-    readonly: false
-    key_file: /keys/key-alice.age
-grants:
-  - user: alice
-    repo: org/proj1
-    actions: [read, clone, push]
-    credential: key-alice
-`
-
-const validRepos = `workspace_root: /srv/workspaces
-repos:
-  org/proj1:
-    github: org/proj1
-`
-
 func TestLoadValid(t *testing.T) {
-	dir, clean := baseConfig(validUsers, validGrants, validRepos)
+	dir, clean := baseConfig(validAccounts)
 	defer clean()
 	cfg, err := Load(dir)
 	if err != nil {
 		t.Fatalf("expected valid config, got %v", err)
 	}
 	if cfg.Server.Addr != ":8443" {
-		t.Fatalf("addr default not applied")
+		t.Fatalf("addr default not applied: %q", cfg.Server.Addr)
 	}
-	path, err := cfg.RepoPath("org/proj1")
-	if err != nil || path != "/srv/workspaces/proj1" {
-		t.Fatalf("repo path = %q, err=%v", path, err)
+	if cfg.WorkspaceRoot != "/srv/workspaces" {
+		t.Fatalf("workspace_root = %q", cfg.WorkspaceRoot)
+	}
+	if _, ok := cfg.Accounts["work"]; !ok {
+		t.Fatal("expected account 'work'")
 	}
 }
 
-func TestLoadRejectsReadOnlyPush(t *testing.T) {
-	dir, clean := baseConfig(validUsers, `credentials:
-  key-alice:
-    repo: org/proj1
-    readonly: true
+func TestLoadRejectsBadAccountName(t *testing.T) {
+	dir, clean := baseConfig(`accounts:
+  "a/b":
+    display_name: X
+    email: x@c
     key_file: /keys/k.age
-grants:
-  - user: alice
-    repo: org/proj1
-    actions: [push]
-    credential: key-alice
-`, validRepos)
-	defer clean()
-	if _, err := Load(dir); err == nil {
-		t.Fatal("expected validation error for push on read-only credential")
-	}
-}
-
-func TestLoadRejectsUnknownCredential(t *testing.T) {
-	dir, clean := baseConfig(validUsers, `credentials: {}
-grants:
-  - user: alice
-    repo: org/proj1
-    actions: [read]
-    credential: nope
-`, validRepos)
-	defer clean()
-	if _, err := Load(dir); err == nil {
-		t.Fatal("expected validation error for unknown credential")
-	}
-}
-
-func TestLoadRejectsGithubMismatch(t *testing.T) {
-	dir, clean := baseConfig(validUsers, validGrants, `workspace_root: /srv/workspaces
-repos:
-  org/proj1:
-    github: other/name
+mcp_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+admin_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 `)
 	defer clean()
 	if _, err := Load(dir); err == nil {
-		t.Fatal("expected validation error when github does not match the repo id")
+		t.Fatal("expected validation error for account name with slash")
 	}
 }
 
-func TestLoadRejectsDuplicateWorkspaceDir(t *testing.T) {
-	for _, repos := range []string{
-		// default-derived conflict: both repos derive the dir "proj1"
-		`workspace_root: /srv/workspaces
-repos:
-  org/proj1:
-    github: org/proj1
-  other/proj1:
-    github: other/proj1
-`,
-		// explicit conflict: two repos declare the same dir
-		`workspace_root: /srv/workspaces
-repos:
-  org/proj1:
-    github: org/proj1
-  org/proj2:
-    github: org/proj2
-    dir: proj1
-`,
-	} {
-		dir, clean := baseConfig(validUsers, validGrants, repos)
-		if _, err := Load(dir); err == nil {
-			t.Fatalf("expected validation error for duplicate workspace dir:\n%s", repos)
-		}
-		clean()
+func TestLoadRejectsAccountMissingIdentity(t *testing.T) {
+	dir, clean := baseConfig(`accounts:
+  work:
+    key_file: /keys/work.age
+mcp_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+admin_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+`)
+	defer clean()
+	if _, err := Load(dir); err == nil {
+		t.Fatal("expected validation error for account without display_name/email")
+	}
+}
+
+func TestLoadRejectsRelativeWorkspaceRoot(t *testing.T) {
+	dir, clean := baseConfig(validAccounts)
+	defer clean()
+	write(dir, "server.yaml", "server:\nworkspace_root: ./relative\n")
+	if _, err := Load(dir); err == nil {
+		t.Fatal("expected validation error for relative workspace_root")
+	}
+}
+
+func TestLoadRejectsPlainToken(t *testing.T) {
+	dir, clean := baseConfig(`accounts:
+  work:
+    display_name: A
+    email: a@c
+    key_file: /keys/work.age
+mcp_token_hash: "plain-not-bcrypt"
+admin_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+`)
+	defer clean()
+	if _, err := Load(dir); err == nil {
+		t.Fatal("expected validation error for non-bcrypt mcp token")
+	}
+}
+
+func TestLoadRejectsNoAccounts(t *testing.T) {
+	dir, clean := baseConfig(`mcp_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+admin_token_hash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+`)
+	defer clean()
+	if _, err := Load(dir); err == nil {
+		t.Fatal("expected validation error when no accounts are defined")
 	}
 }
 
 func TestServerDefaults(t *testing.T) {
-	dir, clean := baseConfig(validUsers, validGrants, validRepos)
+	dir, clean := baseConfig(validAccounts)
 	defer clean()
 	cfg, err := Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.MaxSessionsPerUser != 4 {
-		t.Fatalf("MaxSessionsPerUser default = %d, want 4", cfg.Server.MaxSessionsPerUser)
+	if cfg.Server.LockTTL.Seconds() != 30*60 {
+		t.Fatalf("LockTTL default = %v, want 30m", cfg.Server.LockTTL)
 	}
-	if cfg.Server.SessionMemoryMB != 512 {
-		t.Fatalf("SessionMemoryMB default = %d, want 512", cfg.Server.SessionMemoryMB)
+	if cfg.Server.MaxMCPSessions != 8 {
+		t.Fatalf("MaxMCPSessions default = %d, want 8", cfg.Server.MaxMCPSessions)
 	}
-	if cfg.Server.SessionCPUs != 1 {
-		t.Fatalf("SessionCPUs default = %v, want 1", cfg.Server.SessionCPUs)
+	if cfg.Server.KeysDir != "/keys" {
+		t.Fatalf("KeysDir default = %q, want /keys", cfg.Server.KeysDir)
 	}
-	if cfg.Server.SessionPids != 128 {
-		t.Fatalf("SessionPids default = %d, want 128", cfg.Server.SessionPids)
-	}
-}
-
-func TestLoadRejectsBadRepoDir(t *testing.T) {
-	dir, clean := baseConfig(validUsers, validGrants, `workspace_root: /srv/workspaces
-repos:
-  org/proj1:
-    github: org/proj1
-    dir: "a/b"
-`)
-	defer clean()
-	if _, err := Load(dir); err == nil {
-		t.Fatal("expected validation error for dir with slash")
-	}
-}
-
-func TestLoadRejectsDotDotDir(t *testing.T) {
-	for _, d := range []string{"..", ".", ".git"} {
-		dir, clean := baseConfig(validUsers, validGrants, "workspace_root: /srv/workspaces\nrepos:\n  org/proj1:\n    github: org/proj1\n    dir: "+d+"\n")
-		if _, err := Load(dir); err == nil {
-			t.Fatalf("expected validation error for dir %q", d)
-		}
-		clean()
-	}
-}
-
-func TestLoadRejectsBadRepoID(t *testing.T) {
-	for _, id := range []string{"org/../x", "org//x", "../org", "org/proj1 "} {
-		dir, clean := baseConfig(validUsers, validGrants, "workspace_root: /srv/workspaces\nrepos:\n  \""+id+"\":\n    github: org/proj1\n")
-		if _, err := Load(dir); err == nil {
-			t.Fatalf("expected validation error for repo id %q", id)
-		}
-		clean()
-	}
-}
-
-func TestLoadRejectsBadCredentialName(t *testing.T) {
-	dir, clean := baseConfig(validUsers, `credentials:
-  "a/b":
-    repo: org/proj1
-    readonly: false
-    key_file: /keys/k.age
-grants:
-  - user: alice
-    repo: org/proj1
-    actions: [read]
-    credential: a/b
-`, validRepos)
-	defer clean()
-	if _, err := Load(dir); err == nil {
-		t.Fatal("expected validation error for credential name with slash")
-	}
-}
-
-func TestValidateEgressProxyRequiresSessionNetwork(t *testing.T) {
-	dir, clean := baseConfig(validUsers, validGrants, validRepos)
-	defer clean()
-	write(dir, "server.yaml", "server:\n  egress_proxy: egress-proxy:3128\n")
-	if _, err := Load(dir); err == nil {
-		t.Fatal("expected validation error when egress_proxy is set without session_network")
-	}
-	// both set (or both unset) must load fine
-	write(dir, "server.yaml", "server:\n  session_network: git-mcp-egress\n  egress_proxy: egress-proxy:3128\n")
-	if _, err := Load(dir); err != nil {
-		t.Fatalf("expected valid config with both egress keys set, got %v", err)
+	if cfg.Server.GitHubHost != "github.com" {
+		t.Fatalf("GitHubHost default = %q, want github.com", cfg.Server.GitHubHost)
 	}
 }
 
 func TestUpdateDeepCopyIsolation(t *testing.T) {
-	dir, clean := baseConfig(validUsers, validGrants, validRepos)
+	dir, clean := baseConfig(validAccounts)
 	defer clean()
 	store, err := NewStore(dir, nil)
 	if err != nil {
@@ -233,22 +142,22 @@ func TestUpdateDeepCopyIsolation(t *testing.T) {
 	}
 	// mutate on a copy must not leak into what readers see
 	if err := store.Update(func(c *Config) error {
-		c.Users["ghost"] = User{TokenHash: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy", Name: "G", Email: "g@c"}
+		c.Accounts["personal"] = Account{DisplayName: "P", Email: "p@c", KeyFile: "/keys/personal.age"}
 		return nil
 	}); err != nil {
 		t.Fatalf("update failed: %v", err)
 	}
-	if _, ok := store.Get().Users["ghost"]; !ok {
+	if _, ok := store.Get().Accounts["personal"]; !ok {
 		t.Fatal("expected update to be visible after successful reload")
 	}
 	// a failing mutation must not corrupt the live config
 	if err := store.Update(func(c *Config) error {
-		c.Grants = nil
+		c.Accounts = nil
 		return nil
 	}); err == nil {
-		t.Fatal("expected validation failure when grants become empty")
+		t.Fatal("expected validation failure when accounts become empty")
 	}
-	if len(store.Get().Grants) == 0 {
-		t.Fatal("live config must keep the previous grants after a rejected change")
+	if len(store.Get().Accounts) == 0 {
+		t.Fatal("live config must keep the previous accounts after a rejected change")
 	}
 }

@@ -1,8 +1,9 @@
-// Package auth validates Bearer tokens against bcrypt hashes from users.yaml.
-// Repeated failed attempts are rate limited per presented token, with a
-// higher per-IP backstop, so the bcrypt cost cannot be abused as a CPU
-// denial-of-service vector — while a shared egress IP cannot be locked out by
-// one misbehaving caller. Successful authentications are cached briefly.
+// Package auth validates Bearer tokens against bcrypt hashes from
+// accounts.yaml. The gateway is single-operator: there is one MCP access
+// token plus one admin token. Repeated failed attempts are rate limited per
+// presented token, with a higher per-IP backstop, so the bcrypt cost cannot
+// be abused as a CPU denial-of-service vector. Successful authentications are
+// cached briefly.
 package auth
 
 import (
@@ -22,6 +23,9 @@ import (
 // ErrUnauthorized is returned for missing/invalid credentials.
 var ErrUnauthorized = errors.New("unauthorized")
 
+// mcpActor is the audit identity for the single MCP operator.
+const mcpActor = "owner"
+
 // Failed-authentication rate limits: failures are counted per presented token
 // (authFailLimit) and, as a backstop against token-rotation flooding, per
 // client IP (authIPFailLimit). A successful authentication clears both.
@@ -32,7 +36,8 @@ const (
 	authCacheTTL    = 5 * time.Minute
 )
 
-// Authenticator checks Bearer tokens for MCP users and the admin console.
+// Authenticator checks Bearer tokens for the single MCP operator and the
+// admin console.
 type Authenticator struct {
 	store *config.Store
 
@@ -51,7 +56,6 @@ type failWindow struct {
 type cacheEntry struct {
 	cfg  *config.Config
 	name string
-	user config.User
 	exp  time.Time
 }
 
@@ -68,7 +72,7 @@ func New(store *config.Store) *Authenticator {
 // and the cache; the plaintext token is never stored.
 func tokenKey(token string) string {
 	sum := sha256.Sum256([]byte(token))
-	return "t:" + hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:])
 }
 
 func ipKey(ip string) string {
@@ -78,34 +82,29 @@ func ipKey(ip string) string {
 	return "ip:" + ip
 }
 
-// User authenticates an MCP caller and returns its configured identity.
-func (a *Authenticator) User(r *http.Request) (string, config.User, error) {
+// User authenticates the single MCP operator and returns its audit identity.
+func (a *Authenticator) User(r *http.Request) (string, error) {
 	token := bearer(r)
 	if token == "" {
-		return "", config.User{}, ErrUnauthorized
+		return "", ErrUnauthorized
 	}
 	ip := clientIP(r)
 	cfg := a.store.Get()
-	tk := tokenKey(token)
+	tk := "m:" + tokenKey(token)
 	if e, ok := a.cached(tk, cfg); ok {
 		a.resetKeys(tk, ipKey(ip))
-		return e.name, e.user, nil
+		return e.name, nil
 	}
 	if a.limited(tk, ipKey(ip)) {
-		return "", config.User{}, ErrUnauthorized
+		return "", ErrUnauthorized
 	}
-	for name, u := range cfg.Users {
-		if u.Disabled {
-			continue
-		}
-		if bcrypt.CompareHashAndPassword([]byte(u.TokenHash), []byte(token)) == nil {
-			a.storeCache(tk, cfg, name, u)
-			a.resetKeys(tk, ipKey(ip))
-			return name, u, nil
-		}
+	if bcrypt.CompareHashAndPassword([]byte(cfg.McpToken), []byte(token)) == nil {
+		a.storeCache(tk, cfg, mcpActor)
+		a.resetKeys(tk, ipKey(ip))
+		return mcpActor, nil
 	}
 	a.failKeys(tk, ipKey(ip))
-	return "", config.User{}, ErrUnauthorized
+	return "", ErrUnauthorized
 }
 
 // Admin authenticates the management console token.
@@ -130,7 +129,7 @@ func (a *Authenticator) Admin(r *http.Request) error {
 		a.failKeys(tk, ipKey(ip))
 		return ErrUnauthorized
 	}
-	a.storeCache(tk, cfg, "admin", config.User{})
+	a.storeCache(tk, cfg, "admin")
 	a.resetKeys(tk, ipKey(ip))
 	return nil
 }
@@ -158,13 +157,13 @@ func (a *Authenticator) cached(key string, cfg *config.Config) (cacheEntry, bool
 	return e, true
 }
 
-func (a *Authenticator) storeCache(key string, cfg *config.Config, name string, u config.User) {
+func (a *Authenticator) storeCache(key string, cfg *config.Config, name string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.cache) > 4096 {
 		a.cache = map[string]cacheEntry{}
 	}
-	a.cache[key] = cacheEntry{cfg: cfg, name: name, user: u, exp: time.Now().Add(authCacheTTL)}
+	a.cache[key] = cacheEntry{cfg: cfg, name: name, exp: time.Now().Add(authCacheTTL)}
 }
 
 func (a *Authenticator) limited(keys ...string) bool {

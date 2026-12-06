@@ -57,62 +57,35 @@ func parseGitmodules(data []byte) []submodule {
 	return out
 }
 
-// resolveSubmodules validates .gitmodules against the authorization table and
-// returns the credential names required to fetch every submodule. The check
-// runs before every git operation on a cloned workspace, so a malicious
-// .gitmodules can never reach the execution container.
-func (s *Server) resolveSubmodules(user, repoPath string) ([]string, error) {
-	data, err := os.ReadFile(filepath.Join(repoPath, ".gitmodules"))
+// validateSubmodules checks that a .gitmodules file (when present) points only
+// at the configured host and carries no ext-protocol or custom-update
+// commands. It runs before git_submodule_update so a malicious .gitmodules
+// can never reach the execution environment. Submodules are fetched with the
+// same account key, so no extra credential names are needed.
+func (s *Server) validateSubmodules(repo string) error {
+	path, err := s.Repos.Resolve(repo)
 	if err != nil {
-		return nil, nil // no submodules — nothing to do
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(path, ".gitmodules"))
+	if err != nil {
+		return nil // no submodules — nothing to do
 	}
 	cfg := s.Store.Get()
-	host := cfg.Server.GitHubHost
-	var credsNeeded []string
-	seen := map[string]bool{}
 	for _, sm := range parseGitmodules(data) {
 		if strings.HasPrefix(sm.Update, "!") {
-			return nil, fmt.Errorf("submodule %q: custom update command is not allowed", sm.Name)
+			return fmt.Errorf("submodule %q: custom update command is not allowed", sm.Name)
 		}
 		if strings.Contains(sm.URL, "ext::") || strings.HasPrefix(sm.URL, "!") {
-			return nil, fmt.Errorf("submodule %q: url %q is not allowed", sm.Name, sm.URL)
+			return fmt.Errorf("submodule %q: url %q is not allowed", sm.Name, sm.URL)
 		}
 		if strings.Contains(sm.Path, "..") || strings.HasPrefix(sm.Path, "/") {
-			return nil, fmt.Errorf("submodule %q: path %q is not allowed", sm.Name, sm.Path)
+			return fmt.Errorf("submodule %q: path %q is not allowed", sm.Name, sm.Path)
 		}
-		repoID, ok := githubRepoFromURL(sm.URL, host)
-		if !ok {
-			return nil, fmt.Errorf("submodule %q: url %q is not a %s repository", sm.Name, sm.URL, host)
-		}
-		if _, ok := cfg.Repos[repoID]; !ok {
-			return nil, fmt.Errorf("submodule %q: repository %s is not registered with the gateway", sm.Name, repoID)
-		}
-		grant, ok := cfg.GrantFor(user, repoID)
-		if !ok || !(grant.HasAction("read") || grant.HasAction("clone")) {
-			return nil, fmt.Errorf("submodule %q: you have no read access to %s", sm.Name, repoID)
-		}
-		if _, ok := cfg.Credentials[grant.Credential]; !ok {
-			return nil, fmt.Errorf("submodule %q: credential %q is not configured", sm.Name, grant.Credential)
-		}
-		if !seen[grant.Credential] {
-			seen[grant.Credential] = true
-			credsNeeded = append(credsNeeded, grant.Credential)
+		host, _, ok := gittools.ParseGitURL(sm.URL)
+		if !ok || !strings.EqualFold(host, cfg.Server.GitHubHost) {
+			return fmt.Errorf("submodule %q: url %q is not a %s repository", sm.Name, sm.URL, cfg.Server.GitHubHost)
 		}
 	}
-	return credsNeeded, nil
-}
-
-// githubRepoFromURL extracts "org/name" from an SSH or HTTPS GitHub URL.
-// The URL authority is compared exactly, so look-alike hosts
-// ("evil-github.com") are rejected.
-func githubRepoFromURL(url, host string) (string, bool) {
-	uhost, path, ok := gittools.ParseGitURL(url)
-	if !ok || !strings.EqualFold(uhost, host) {
-		return "", false
-	}
-	parts := strings.Split(path, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", false
-	}
-	return parts[0] + "/" + parts[1], true
+	return nil
 }

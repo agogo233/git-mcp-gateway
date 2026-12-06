@@ -1,18 +1,15 @@
 server:
   addr: ":8443"
-  session_image: git-mcp-session:local   # 或 ghcr.io/<owner>/git-mcp-session:latest
-  session_ttl: 30m                       # 空闲会话回收
   exec_timeout: 120s                     # 单条 git 命令超时
   max_output_bytes: 1048576
-  socket_dir: /run/git-mcp/agents
+  socket_dir: /run/git-mcp/agents         # ssh-agent 套接字目录（密钥经内存 agent 交给 git）
   audit_file: /var/log/git-mcp/audit.jsonl
-  github_host: github.com
-  max_sessions_per_user: 4               # 每用户活跃会话上限
-  session_memory_mb: 512                 # 会话容器内存限额（MB）
-  session_cpus: 1                        # 会话容器 CPU 限额
-  session_pids: 128                      # 会话容器进程数限额
-  # 出站白名单（默认关闭；留空即保持默认网络、直连互联网）。
-  # 启用：把会话容器接入一条内网并经允许名单代理出站，需配套部署 egress-proxy
-  # 并在 server.yaml 同时设置下面两项（见 deploy/docker-compose.yml 的 egress profile）。
-  session_network: ""                    # 会话容器接入的 docker 网络（内网，如 git-mcp-egress）
-  egress_proxy: ""                       # 允许名单代理地址（如 egress-proxy:3128）；SSH/HTTPS 经此出站
+  github_host: github.com                 # 唯一代码托管主机（URL/远程/子模块都校验到这里）
+  keys_dir: /keys                        # 加密账号密钥文件目录
+  lock_ttl: 30m                          # 卡死的工作区锁回收阈值
+  max_mcp_sessions: 8                    # 活跃 MCP 会话上限（内存护栏）
+  log_level: info
+
+# 挂载的真实工作区根目录（宿主机绝对路径）：其下每个 git 仓库子目录都是一个工作区。
+# 必须与容器内挂载点一致（Docker bind mount 路径相同），见 deploy/docker-compose.yml。
+workspace_root: /srv/workspaces

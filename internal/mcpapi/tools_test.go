@@ -6,63 +6,57 @@ import (
 	"testing"
 )
 
-func TestRunGitRequiresPushForWriteSubcommands(t *testing.T) {
+// owner is the single MCP operator identity used by the test server.
+func ownerCall(srv *Server, repo, account string, extra map[string]any) map[string]any {
+	a := map[string]any{"repo": repo, "account": account}
+	for k, v := range extra {
+		a[k] = v
+	}
+	return a
+}
+
+func TestUnknownAccountRejected(t *testing.T) {
 	srv, _ := newTestServer(t)
-
-	def, ok := srv.toolByName("run_git")
+	def, ok := srv.toolByName("git_status")
 	if !ok {
-		t.Fatal("run_git tool not registered")
+		t.Fatal("git_status tool not registered")
 	}
-
-	// bob has only read+clone: push must be refused before any docker work
-	ctx := context.Background()
-	bob := &callCtx{s: srv, sess: &mcpSession{ID: "sess-bob", User: "bob"}}
-	_, err := def.Run(ctx, bob, map[string]any{
-		"repo": "org/proj1",
-		"args": []any{"git", "push", "origin", "main"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "permission denied") {
-		t.Fatalf("expected permission denied for push, got %v", err)
-	}
-
-	// write-style subcommands (commit/add) are refused too
-	for _, sub := range []string{"commit", "add", "merge", "stash"} {
-		_, err := def.Run(ctx, bob, map[string]any{
-			"repo": "org/proj1",
-			"args": []any{"git", sub, "-m", "x"},
-		})
-		if err == nil || !strings.Contains(err.Error(), "permission denied") {
-			t.Fatalf("expected permission denied for %q, got %v", sub, err)
-		}
+	c := &callCtx{s: srv, sess: &mcpSession{ID: "s1", User: "owner"}}
+	_, err := def.Run(context.Background(), c, ownerCall(srv, "acme/repo", "nope", nil))
+	if err == nil || !strings.Contains(err.Error(), "unknown account") {
+		t.Fatalf("expected unknown-account rejection, got %v", err)
 	}
 }
 
-func TestLocalReadTools(t *testing.T) {
+func TestRepoPathTraversalRejected(t *testing.T) {
 	srv, _ := newTestServer(t)
-
-	// local-inspection tools are marked local-read
-	for _, name := range []string{"git_status", "git_diff", "git_log", "git_branch_list"} {
-		def, ok := srv.toolByName(name)
-		if !ok {
-			t.Fatalf("tool %s not registered", name)
-		}
-		if def.LocalRead == nil || !def.LocalRead(map[string]any{"repo": "org/proj1"}) {
-			t.Fatalf("tool %s must be marked local-read", name)
-		}
+	def, ok := srv.toolByName("git_status")
+	if !ok {
+		t.Fatal("git_status tool not registered")
 	}
+	c := &callCtx{s: srv, sess: &mcpSession{ID: "s1", User: "owner"}}
+	_, err := def.Run(context.Background(), c, ownerCall(srv, "../../etc", "work", nil))
+	if err == nil {
+		t.Fatal("expected path traversal to be rejected")
+	}
+}
 
-	// run_git is local-read only for read-style subcommands
+func TestRunGitDangerousArgsRejected(t *testing.T) {
+	srv, _ := newTestServer(t)
 	def, ok := srv.toolByName("run_git")
 	if !ok {
 		t.Fatal("run_git tool not registered")
 	}
-	if def.LocalRead == nil {
-		t.Fatal("run_git must carry a local-read predicate")
-	}
-	if !def.LocalRead(map[string]any{"args": []any{"git", "log", "--oneline"}}) {
-		t.Fatal("git log through run_git must be local-read")
-	}
-	if def.LocalRead(map[string]any{"args": []any{"git", "push", "origin", "main"}}) {
-		t.Fatal("git push through run_git must not be local-read")
+	c := &callCtx{s: srv, sess: &mcpSession{ID: "s1", User: "owner"}}
+	for _, args := range [][]any{
+		{"git", "push", "origin", "main", "--force"},
+		{"git", "push", "origin", "+main"},
+		{"git", "remote", "set-url", "origin", "git@evil.com:x/y.git"},
+		{"git", "grep", "x", "-O"},
+	} {
+		_, err := def.Run(context.Background(), c, ownerCall(srv, "acme/repo", "work", map[string]any{"args": args}))
+		if err == nil {
+			t.Fatalf("expected rejection for %v", args)
+		}
 	}
 }

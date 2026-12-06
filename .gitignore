@@ -1,7 +1,5 @@
 # 真实配置与密钥永不入库，仅 example 入库
-config/users.yaml
-config/grants.yaml
-config/repos.yaml
+config/accounts.yaml
 config/server.yaml
 *.age
 .env

@@ -1,6 +1,10 @@
 package mcpapi
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestParseGitmodules(t *testing.T) {
 	data := []byte(`[submodule "libs/common"]
@@ -23,22 +27,41 @@ func TestParseGitmodules(t *testing.T) {
 	}
 }
 
-func TestGithubRepoFromURL(t *testing.T) {
-	cases := map[string]string{
-		"git@github.com:org/repo.git":       "org/repo",
-		"https://github.com/org/repo.git":   "org/repo",
-		"ssh://git@github.com/org/repo.git": "org/repo",
-		"git@github.com:org/repo":           "org/repo",
+// TestValidateSubmodules confirms that a .gitmodules pointing at a foreign
+// host, an ext-protocol or a custom update command is refused before git ever
+// runs, while a same-host submodule passes.
+func TestValidateSubmodules(t *testing.T) {
+	srv, _ := newTestServer(t)
+	root := srv.Store.Get().WorkspaceRoot
+	repoRel := "acme/repo"
+	gitmodules := filepath.Join(root, "acme", "repo", ".gitmodules")
+	if err := os.MkdirAll(filepath.Dir(gitmodules), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	for url, want := range cases {
-		got, ok := githubRepoFromURL(url, "github.com")
-		if !ok || got != want {
-			t.Fatalf("githubRepoFromURL(%q) = %q,%v want %q", url, got, ok, want)
-		}
+
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"same-host", "[submodule \"lib\"]\npath = lib\nurl = git@github.com:acme/lib.git\n", false},
+		{"foreign-host", "[submodule \"lib\"]\npath = lib\nurl = git@gitlab.com:acme/lib.git\n", true},
+		{"ext-protocol", "[submodule \"lib\"]\npath = lib\nurl = ext::sh -c evil\n", true},
+		{"custom-update", "[submodule \"lib\"]\npath = lib\nurl = git@github.com:acme/lib.git\nupdate = !rm -rf /\n", true},
+		{"path-traversal", "[submodule \"lib\"]\npath = ../../etc\nurl = git@github.com:acme/lib.git\n", true},
 	}
-	for _, bad := range []string{"ext::sh -c evil", "git@gitlab.com:org/repo.git", "https://evil.com/org/repo.git", "/etc/passwd"} {
-		if _, ok := githubRepoFromURL(bad, "github.com"); ok {
-			t.Fatalf("expected %q rejected", bad)
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if err := os.WriteFile(gitmodules, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := srv.validateSubmodules(repoRel)
+			if c.wantErr && err == nil {
+				t.Fatalf("expected %s submodule to be rejected", c.name)
+			}
+			if !c.wantErr && err != nil {
+				t.Fatalf("expected %s submodule to pass, got %v", c.name, err)
+			}
+		})
 	}
 }

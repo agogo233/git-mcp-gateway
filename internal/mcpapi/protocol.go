@@ -1,7 +1,7 @@
 // Package mcpapi implements the MCP Streamable HTTP endpoint (a pragmatic
 // JSON-RPC 2.0 subset: initialize, tools/list, tools/call, ping) plus the
-// orchestration that turns a tool call into an audited, authorized git
-// execution inside a session container.
+// orchestration that turns a tool call into an audited, direct git execution
+// inside a mounted workspace.
 package mcpapi
 
 import (
@@ -20,16 +20,14 @@ import (
 	"github.com/local/git-mcp-gateway/internal/config"
 	"github.com/local/git-mcp-gateway/internal/creds"
 	"github.com/local/git-mcp-gateway/internal/repo"
-	"github.com/local/git-mcp-gateway/internal/session"
 )
 
-// Server is the MCP endpoint plus the session orchestrator.
+// Server is the MCP endpoint plus the git orchestrator.
 type Server struct {
 	Store   *config.Store
 	Auth    *auth.Authenticator
 	Audit   *audit.Logger
 	Repos   *repo.Manager
-	Sess    *session.Manager
 	Pool    *creds.AgentPool
 	Version string
 
@@ -41,10 +39,10 @@ type Server struct {
 
 // New assembles the server and its tool catalogue.
 func New(store *config.Store, authn *auth.Authenticator, auditL *audit.Logger,
-	repos *repo.Manager, sess *session.Manager, pool *creds.AgentPool, version string) *Server {
+	repos *repo.Manager, pool *creds.AgentPool, version string) *Server {
 	s := &Server{
 		Store: store, Auth: authn, Audit: auditL, Repos: repos,
-		Sess: sess, Pool: pool, Version: version,
+		Pool: pool, Version: version,
 		sessions: map[string]*mcpSession{},
 	}
 	s.initTools()
@@ -54,8 +52,6 @@ func New(store *config.Store, authn *auth.Authenticator, auditL *audit.Logger,
 type mcpSession struct {
 	ID       string
 	User     string
-	Name     string
-	Email    string
 	Created  time.Time
 	LastSeen time.Time
 }
@@ -74,7 +70,7 @@ type rpcError struct {
 
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
 }
@@ -84,7 +80,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/mcp", s.handleMCP)
 }
 
-// StartReaper reaps idle session containers/locks/agents and stale MCP sessions.
+// StartReaper releases stuck workspace locks and drops idle MCP sessions.
 func (s *Server) StartReaper(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(time.Minute)
@@ -102,61 +98,26 @@ func (s *Server) StartReaper(ctx context.Context) {
 
 func (s *Server) reapOnce() {
 	cfg := s.Store.Get()
-	ttl := cfg.Server.SessionTTL
-	for _, a := range s.Sess.ActiveSessions() {
-		if time.Since(a.LastUsed) <= ttl {
-			continue
-		}
-		s.Audit.Log(audit.Event{Actor: a.User, ActorType: "system", Event: "session",
-			Repo: a.Repo, Session: a.SessionID, Result: "ok",
-			Detail: "idle session reaped (container destroyed, lock released)"})
-		s.teardownSessionRepo(a.SessionID, a.Repo)
+	for _, l := range s.Repos.Expire(cfg.Server.LockTTL) {
+		s.Repos.Release(l.Repo, l.SessionID)
+		s.Audit.Log(audit.Event{Actor: "system", ActorType: "system", Event: "session",
+			Repo: l.Repo, Result: "ok",
+			Detail: "idle workspace lock reaped"})
 	}
-	// MCP sessions idle for a long time with no containers are dropped.
 	s.sMu.Lock()
 	for id, sess := range s.sessions {
-		if time.Since(sess.LastSeen) > ttl && !s.sessionHasContainers(id) {
+		if time.Since(sess.LastSeen) > cfg.Server.LockTTL {
 			delete(s.sessions, id)
 		}
 	}
 	s.sMu.Unlock()
 }
 
-func (s *Server) sessionHasContainers(sessionID string) bool {
-	for _, a := range s.Sess.ActiveSessions() {
-		if a.SessionID == sessionID {
-			return true
-		}
-	}
-	return false
-}
-
-// countUserSessions counts live MCP sessions owned by a user. The caller must
-// hold s.sMu.
-func (s *Server) countUserSessions(user string) int {
-	n := 0
-	for _, sess := range s.sessions {
-		if sess.User == user {
-			n++
-		}
-	}
-	return n
-}
-
-// teardownSessionRepo destroys the container, releases the lock and closes
-// the agent when the session holds nothing else.
-func (s *Server) teardownSessionRepo(sessionID, repoID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	s.Sess.Destroy(ctx, sessionID, repoID)
-	s.Repos.Release(repoID, sessionID)
-	if !s.sessionHasContainers(sessionID) {
-		s.Pool.CloseSession(sessionID)
-	}
-}
+// countSessions counts live MCP sessions. The caller must hold s.sMu.
+func (s *Server) countSessions() int { return len(s.sessions) }
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	actor, _, authErr := s.Auth.User(r)
+	actor, authErr := s.Auth.User(r)
 	if authErr != nil {
 		s.Audit.Log(audit.Event{Actor: "-", ActorType: "user", Event: "authn", Result: "denied",
 			Detail: "mcp call without valid token"})
@@ -190,13 +151,10 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, actor stri
 	}
 	s.sMu.Unlock()
 	if ok {
-		for _, a := range s.Sess.ActiveSessions() {
-			if a.SessionID == sid {
-				s.teardownSessionRepo(sid, a.Repo)
-			}
-		}
+		freed := s.Repos.ReleaseSession(sid)
 		s.Audit.Log(audit.Event{Actor: actor, ActorType: "user", Event: "session",
-			Session: sid, Result: "ok", Detail: "session closed"})
+			Session: sid, Result: "ok",
+			Detail: "session closed (locks released: " + strings.Join(freed, ",") + ")"})
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -269,10 +227,9 @@ func (s *Server) handleInitialize(w http.ResponseWriter, r *http.Request, actor 
 	case ok:
 		existing.LastSeen = time.Now()
 	default:
-		// bound the number of live sessions per user so a valid token cannot
-		// exhaust sockets and goroutines.
-		if limit := s.Store.Get().Server.MaxSessionsPerUser; limit > 0 &&
-			s.countUserSessions(actor) >= limit {
+		// bound the number of live sessions so a valid token cannot exhaust
+		// goroutines.
+		if limit := s.Store.Get().Server.MaxMCPSessions; limit > 0 && s.countSessions() >= limit {
 			s.sMu.Unlock()
 			s.Audit.Log(audit.Event{Actor: actor, ActorType: "user", Event: "authz",
 				Session: sid, Result: "denied",

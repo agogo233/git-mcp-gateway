@@ -17,16 +17,16 @@ h1{font-size:18px;margin-bottom:4px}
 .tabs button.on{border-color:var(--accent);color:var(--accent)}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
 .panel h2{font-size:13px;color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.06em}
-table{width:100%;border-collapse:collapse;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:12px;margin:8px 0}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);word-break:break-all}
 th{color:var(--muted);font-weight:600}
 input,textarea,select{background:#0d1117;border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:6px 8px;font:inherit;font-size:13px}
-textarea{width:100%;min-height:160px}
+textarea{width:100%;min-height:90px}
 button.act{background:#21262d;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit;font-size:12px;margin-right:6px}
 button.act:hover{border-color:var(--accent);color:var(--accent)}
 button.act.danger:hover{border-color:var(--bad);color:var(--bad)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
-.one{color:var(--warn);white-space:pre-wrap;word-break:break-all}
+.one{color:var(--warn);white-space:pre-wrap;word-break:break-all;margin:8px 0}
 .ok{color:var(--ok)} .bad{color:var(--bad)} .muted{color:var(--muted)}
 #msg{position:fixed;right:16px;bottom:16px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;display:none;max-width:480px;white-space:pre-wrap}
 .hidden{display:none}
@@ -46,30 +46,25 @@ button.act.danger:hover{border-color:var(--bad);color:var(--bad)}
   <div class="sub" id="ver"></div>
   <div class="tabs" id="tabs"></div>
 
-  <div id="tab-overview" class="panel"><h2>概览</h2><div id="ov"></div></div>
+  <div id="tab-overview" class="panel"><h2>概览</h2><div id="ov"></div>
+    <h2 style="margin-top:14px">令牌(轮换后仅显示一次)</h2>
+    <div class="row"><button class="act" onclick="rotMcp()">轮换 MCP token</button><button class="act" onclick="rotAdmin()">轮换 管理台 token</button></div>
+    <div id="tokOne" class="one"></div></div>
 
-  <div id="tab-users" class="panel"><h2>用户</h2>
-    <div class="row"><input id="u_name" placeholder="用户名"><input id="u_email" placeholder="邮箱(提交作者)"><button class="act" onclick="createUser()">创建(返回一次性 token)</button></div>
-    <table id="users"></table></div>
+  <div id="tab-accounts" class="panel"><h2>账号与密钥</h2>
+    <div class="row"><input id="a_name" placeholder="账号名(如 work)"><input id="a_disp" placeholder="显示名(提交作者)"><input id="a_email" placeholder="邮箱"></div>
+    <textarea id="a_key" placeholder="粘贴 OpenSSH 私钥(留空则生成新密钥对)"></textarea>
+    <div class="row"><button class="act" onclick="createAccount()">创建/导入账号</button></div>
+    <div id="accOne" class="one"></div>
+    <table id="accounts"></table></div>
 
-  <div id="tab-repos" class="panel"><h2>仓库</h2>
-    <div class="row"><input id="r_id" placeholder="标识 org/name"><input id="r_github" placeholder="GitHub org/name"><input id="r_dir" placeholder="workspace 子目录(可选)"><input id="r_branch" placeholder="默认分支(可选)"><button class="act" onclick="createRepo()">登记</button></div>
-    <table id="repos"></table></div>
-
-  <div id="tab-creds" class="panel"><h2>SSH 凭据(deploy key)</h2>
-    <div class="row"><input id="c_name" placeholder="凭据名"><input id="c_repo" placeholder="仓库 org/name"><label><input type="checkbox" id="c_ro"> 只读</label><button class="act" onclick="createCred()">生成(返回一次性公钥)</button></div>
-    <div id="credOne" class="one"></div>
-    <table id="creds"></table></div>
-
-  <div id="tab-grants" class="panel"><h2>授权表(整体替换)</h2>
-    <textarea id="grantsTxt" spellcheck="false"></textarea>
-    <div class="row"><button class="act" onclick="saveGrants()">保存并校验</button><span class="muted">格式: [{"user":"alice","repo":"org/name","actions":["read","clone","push"],"credential":"key-alice"}]</span></div></div>
+  <div id="tab-workspace" class="panel"><h2>工作区</h2>
+    <div class="row"><input id="w_repo" placeholder="仓库相对路径(如 acme/repo)"><input id="w_url" placeholder="github.com 仓库 URL"><button class="act" onclick="setRemote()">设置/新增 origin</button></div>
+    <div class="row"><label><input type="checkbox" id="w_clean"> 含未跟踪文件</label><button class="act" onclick="fixWs()">修复锁文件</button><button class="act danger" onclick="resetWs()">重置工作区</button><button class="act danger" onclick="unlock()">强制解锁</button></div>
+    <table id="ws"></table>
+    <h2 style="margin-top:10px">当前锁</h2><table id="locks"></table></div>
 
   <div id="tab-audit" class="panel"><h2>审计日志(最近 200 条)</h2><div class="row"><button class="act" onclick="loadAudit()">刷新</button></div><table id="audit"></table></div>
-
-  <div id="tab-locks" class="panel"><h2>会话锁与工作区</h2>
-    <div class="row"><input id="lk_repo" placeholder="仓库 org/name"><label><input type="checkbox" id="lk_clean"> 含未跟踪文件</label><button class="act danger" onclick="unlock()">强制解锁(并终止容器)</button><button class="act" onclick="fixWs()">修复工作区锁文件</button><button class="act danger" onclick="resetWs()">重置工作区</button></div>
-    <table id="locks"></table></div>
 
   <button class="act" onclick="logout()">退出</button>
 </div>
@@ -78,7 +73,7 @@ button.act.danger:hover{border-color:var(--bad);color:var(--bad)}
 let TOKEN = sessionStorage.getItem('gmcp_tok') || '';
 const $ = s => document.querySelector(s);
 function el(tag, text){ const e=document.createElement(tag); if(text!==undefined) e.textContent=text; return e; }
-function msg(t, bad){ const m=$('#msg'); m.textContent=t; m.style.display='block'; m.className=bad?'bad':''; setTimeout(()=>m.style.display='none', 5000); }
+function msg(t, bad){ const m=$('#msg'); m.textContent=t; m.style.display='block'; m.className=bad?'bad':''; setTimeout(()=>m.style.display='none', 6000); }
 async function api(path, opts={}){
   const r = await fetch('/admin/api'+path, Object.assign({}, opts, {headers:Object.assign({'Authorization':'Bearer '+TOKEN, 'Content-Type':'application/json'}, opts.headers||{})}));
   if(r.status===401){ logout(); throw new Error('unauthorized'); }
@@ -89,14 +84,14 @@ async function api(path, opts={}){
 }
 function login(){ TOKEN = $('#tok').value.trim(); sessionStorage.setItem('gmcp_tok', TOKEN); load(); }
 function logout(){ sessionStorage.removeItem('gmcp_tok'); TOKEN=''; location.reload(); }
-const TABS = [['overview','概览'],['users','用户'],['repos','仓库'],['creds','凭据'],['grants','授权'],['audit','审计'],['locks','锁']];
+const TABS = [['overview','概览'],['accounts','账号与密钥'],['workspace','工作区'],['audit','审计']];
 function showTab(id){
   TABS.forEach(([t])=>$('#tab-'+t).classList.toggle('hidden', t!==id));
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on', b.dataset.t===id));
-  ({overview:loadOverview, users:loadUsers, repos:loadRepos, creds:loadCreds, grants:loadGrants, audit:loadAudit, locks:loadLocks})[id]();
+  ({overview:loadOverview, accounts:loadAccounts, workspace:loadWorkspace, audit:loadAudit})[id]();
 }
 async function load(){
-  try{ const ov = await api('/overview'); }
+  try{ await api('/overview'); }
   catch(e){ $('#loginErr').textContent = e.message; return; }
   $('#login').classList.add('hidden'); $('#main').classList.remove('hidden');
   const tabs = $('#tabs'); tabs.textContent='';
@@ -105,99 +100,70 @@ async function load(){
 }
 async function loadOverview(){
   const ov = await api('/overview');
-  $('#ver').textContent = 'version ' + (ov.version||'?') + ' · agents ' + (ov.agents||0);
+  $('#ver').textContent = 'version '+(ov.version||'?')+' · 工作区 '+ov.workspace_root+' · 主机 '+ov.github_host;
   const d = $('#ov'); d.textContent='';
   const t = el('table'); const h = el('tr');
-  ['活动会话','用户','仓库','容器'].forEach(x=>h.appendChild(el('th',x)));
-  t.appendChild(h);
-  const sess = ov.sessions||[];
-  if(sess.length===0){ const tr=el('tr'); tr.appendChild(el('td','（无活动会话）')); t.appendChild(tr); }
-  sess.forEach(s=>{ const tr=el('tr');
-    tr.appendChild(el('td', s.SessionID||s.session_id||''));
-    tr.appendChild(el('td', s.User||s.user||''));
-    tr.appendChild(el('td', s.Repo||s.repo||''));
-    tr.appendChild(el('td', (s.Container||s.container||'').slice(0,12)));
-    t.appendChild(tr); });
+  ['账号数','仓库锁'].forEach(x=>h.appendChild(el('th',x)));
+  const tr=el('tr'); tr.appendChild(el('td',String((ov.accounts||[]).length))); tr.appendChild(el('td',String((ov.locks||[]).length))); t.appendChild(h); t.appendChild(tr);
   d.appendChild(t);
 }
-async function loadUsers(){
-  const us = await api('/users'); const t=$('#users'); t.textContent='';
-  const h=el('tr'); ['用户','邮箱','操作'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
-  (Array.isArray(us)?us:[]).forEach(u=>{ const tr=el('tr');
-    tr.appendChild(el('td',u.name)); tr.appendChild(el('td',u.email));
-    const td=el('td'); const rb=el('button','轮换token'); rb.className='act'; rb.onclick=async()=>{ const r=await api('/users/'+u.name+'/rotate',{method:'POST'}); msg('新 token(仅此一次)：\n'+r.token); };
-    const db=el('button','删除'); db.className='act danger'; db.onclick=async()=>{ if(!confirm('删除用户 '+u.name+'？')) return; await api('/users/'+u.name,{method:'DELETE'}); loadUsers(); };
+async function rotMcp(){ const r = await api('/tokens/mcp',{method:'POST'}); $('#tokOne').textContent='MCP token(仅此一次)：'+r.token; }
+async function rotAdmin(){ const r = await api('/tokens/admin',{method:'POST'}); $('#tokOne').textContent='管理台 token(仅此一次，需重新登录)：'+r.token; }
+async function loadAccounts(){
+  const acs = await api('/accounts'); const t=$('#accounts'); t.textContent='';
+  const h=el('tr'); ['账号','显示名','邮箱','key文件','操作'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
+  (Array.isArray(acs)?acs:[]).forEach(a=>{ const tr=el('tr');
+    tr.appendChild(el('td',a.name)); tr.appendChild(el('td',a.display_name)); tr.appendChild(el('td',a.email)); tr.appendChild(el('td',a.key_file));
+    const td=el('td');
+    const rb=el('button','轮换密钥'); rb.className='act'; rb.onclick=async()=>{ const r=await api('/accounts/'+encodeURIComponent(a.name)+'/rotate',{method:'POST',body:JSON.stringify({key:$('#a_key').value})}); if(r.public_key)$('#accOne').textContent='新公钥(登记到 GitHub)：\n'+r.public_key+'\n指纹: '+r.fingerprint; loadAccounts(); };
+    const db=el('button','删除'); db.className='act danger'; db.onclick=async()=>{ if(!confirm('删除账号 '+a.name+'？')) return; await api('/accounts/'+encodeURIComponent(a.name),{method:'DELETE'}); loadAccounts(); };
     td.appendChild(rb); td.appendChild(db); tr.appendChild(td); t.appendChild(tr); });
 }
-async function createUser(){
-  const r = await api('/users', {method:'POST', body: JSON.stringify({name:$('#u_name').value.trim(), email:$('#u_email').value.trim()})});
-  msg('用户已创建，token(仅此一次)：\n'+r.token); loadUsers();
+async function createAccount(){
+  const r = await api('/accounts',{method:'POST',body:JSON.stringify({name:$('#a_name').value.trim(),display_name:$('#a_disp').value.trim(),email:$('#a_email').value.trim(),key:$('#a_key').value.trim()})});
+  if(r.public_key) $('#accOne').textContent='公钥(登记到 GitHub 账号)：\n'+r.public_key+'\n指纹: '+r.fingerprint; else $('#accOne').textContent='密钥已导入 '+r.name;
+  $('#a_key').value=''; loadAccounts();
 }
-async function loadRepos(){
-  const rs = await api('/repos'); const t=$('#repos'); t.textContent='';
-  const h=el('tr'); ['标识','GitHub','子目录','操作'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
-  Object.entries(rs||{}).forEach(([id,r])=>{ const tr=el('tr');
-    tr.appendChild(el('td',id)); tr.appendChild(el('td',r.GitHub||r.github)); tr.appendChild(el('td',r.Dir||r.dir||''));
-    const td=el('td'); const db=el('button','删除'); db.className='act danger'; db.onclick=async()=>{ if(!confirm('删除仓库 '+id+'（含关联凭据与授权）？')) return; await api('/repos/'+encodeURIComponent(id),{method:'DELETE'}); loadRepos(); };
-    td.appendChild(db); tr.appendChild(td); t.appendChild(tr); });
-}
-async function createRepo(){
-  await api('/repos', {method:'POST', body: JSON.stringify({id:$('#r_id').value.trim(), github:$('#r_github').value.trim(), dir:$('#r_dir').value.trim(), default_branch:$('#r_branch').value.trim()})});
-  msg('仓库已登记'); loadRepos();
-}
-async function loadCreds(){
-  const cs = await api('/credentials'); const t=$('#creds'); t.textContent='';
-  const h=el('tr'); ['名称','仓库','只读','key文件','操作'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
-  (Array.isArray(cs)?cs:[]).forEach(c=>{ const tr=el('tr');
-    tr.appendChild(el('td',c.name)); tr.appendChild(el('td',c.repo)); tr.appendChild(el('td',c.readonly?'是':'否')); tr.appendChild(el('td',c.key_file));
-    const td=el('td'); const db=el('button','删除'); db.className='act danger'; db.onclick=async()=>{ if(!confirm('删除凭据 '+c.name+'？')) return; await api('/credentials/'+encodeURIComponent(c.name),{method:'DELETE'}); loadCreds(); };
-    td.appendChild(db); tr.appendChild(td); t.appendChild(tr); });
-}
-async function createCred(){
-  const r = await api('/credentials', {method:'POST', body: JSON.stringify({name:$('#c_name').value.trim(), repo:$('#c_repo').value.trim(), readonly:$('#c_ro').checked})});
-  $('#credOne').textContent = '公钥(登记到 GitHub 仓库 Deploy keys 后即可使用)：\n' + r.public_key + '\n指纹: ' + r.fingerprint;
-  loadCreds();
-}
-async function loadGrants(){
-  const g = await api('/grants'); $('#grantsTxt').value = JSON.stringify(g.grants||[], null, 2);
-}
-async function saveGrants(){
-  let grants; try{ grants = JSON.parse($('#grantsTxt').value); }catch(e){ msg('JSON 解析失败：'+e.message, true); return; }
-  await api('/grants', {method:'PUT', body: JSON.stringify({grants})});
-  msg('授权表已保存并通过校验'); loadGrants();
-}
-async function loadAudit(){
-  const evs = await api('/audit?n=200'); const t=$('#audit'); t.textContent='';
-  const h=el('tr'); ['时间','主体','事件','仓库','结果','详情'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
-  (Array.isArray(evs)?evs:[]).forEach(e=>{ const tr=el('tr');
-    tr.appendChild(el('td', (e.ts||'').replace('T',' ').slice(0,19)));
-    tr.appendChild(el('td', (e.actor_type||'')+':'+(e.actor||'')));
-    tr.appendChild(el('td', e.event||'')); tr.appendChild(el('td', e.repo||''));
-    const r=el('td', e.result||''); r.className = e.result==='ok'?'ok':(e.result==='denied'?'bad':''); tr.appendChild(r);
-    tr.appendChild(el('td', e.detail||'')); t.appendChild(tr); });
+async function loadWorkspace(){
+  const ws = await api('/workspace'); const t=$('#ws'); t.textContent='';
+  const h=el('tr'); ['仓库','origin'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
+  if((Array.isArray(ws)?ws:[]).length===0){ const tr=el('tr'); tr.appendChild(el('td','（无 git 仓库）')); t.appendChild(tr); }
+  (Array.isArray(ws)?ws:[]).forEach(w=>{ const tr=el('tr'); tr.appendChild(el('td',w.path)); tr.appendChild(el('td',w.origin||'')); t.appendChild(tr); });
+  loadLocks();
 }
 async function loadLocks(){
   const ov = await api('/overview'); const t=$('#locks'); t.textContent='';
-  const h=el('tr'); ['仓库','会话','用户','获得时间','最近使用'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
+  const h=el('tr'); ['仓库','会话','用户','最近使用'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
   const locks = ov.locks||[];
   if(locks.length===0){ const tr=el('tr'); tr.appendChild(el('td','（无锁）')); t.appendChild(tr); }
-  locks.forEach(l=>{ const tr=el('tr');
-    tr.appendChild(el('td',l.Repo||l.repo)); tr.appendChild(el('td',l.SessionID||l.session_id));
-    tr.appendChild(el('td',l.User||l.user)); tr.appendChild(el('td',l.Acquired||l.acquired||''));
-    tr.appendChild(el('td',l.LastUsed||l.last_used||'')); t.appendChild(tr); });
+  locks.forEach(l=>{ const tr=el('tr'); tr.appendChild(el('td',l.Repo||l.repo)); tr.appendChild(el('td',l.SessionID||l.session_id)); tr.appendChild(el('td',l.User||l.user)); tr.appendChild(el('td',l.LastUsed||l.last_used||'')); t.appendChild(tr); });
 }
-async function unlock(){
-  const r = await api('/locks/unlock', {method:'POST', body: JSON.stringify({repo:$('#lk_repo').value.trim()})});
-  msg('已解锁: ' + JSON.stringify(r.released_sessions||[])); loadLocks();
+async function setRemote(){
+  const r = await api('/workspace/remote',{method:'POST',body:JSON.stringify({repo:$('#w_repo').value.trim(),url:$('#w_url').value.trim()})});
+  msg('origin 已更新: '+JSON.stringify(r.output||[])); loadWorkspace();
 }
 async function fixWs(){
-  const r = await api('/workspace/fix', {method:'POST', body: JSON.stringify({repo:$('#lk_repo').value.trim()})});
-  msg('已清理: ' + JSON.stringify(r.removed||[]));
+  const r = await api('/workspace/fix',{method:'POST',body:JSON.stringify({repo:$('#w_repo').value.trim()})});
+  msg('已清理: '+JSON.stringify(r.removed||[]));
 }
 async function resetWs(){
   if(!confirm('重置将丢弃该工作区所有未提交的改动，确认执行？')) return;
-  const r = await api('/workspace/reset', {method:'POST', body: JSON.stringify({repo:$('#lk_repo').value.trim(), clean:$('#lk_clean').checked})});
-  msg('已重置: ' + JSON.stringify(r.output||[]));
+  const r = await api('/workspace/reset',{method:'POST',body:JSON.stringify({repo:$('#w_repo').value.trim(),clean:$('#w_clean').checked})});
+  msg('已重置: '+JSON.stringify(r.output||[]));
+}
+async function unlock(){
+  const r = await api('/locks/unlock',{method:'POST',body:JSON.stringify({repo:$('#w_repo').value.trim()})});
+  msg('已解锁: '+JSON.stringify(r.released_sessions||[])); loadLocks();
+}
+async function loadAudit(){
+  const evs = await api('/audit?n=200'); const t=$('#audit'); t.textContent='';
+  const h=el('tr'); ['时间','主体','事件','仓库','账号','结果','详情'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
+  (Array.isArray(evs)?evs:[]).forEach(e=>{ const tr=el('tr');
+    tr.appendChild(el('td', (e.ts||'').replace('T',' ').slice(0,19)));
+    tr.appendChild(el('td', (e.actor_type||'')+':'+(e.actor||'')));
+    tr.appendChild(el('td', e.event||'')); tr.appendChild(el('td', e.repo||'')); tr.appendChild(el('td', e.account||''));
+    const r=el('td', e.result||''); r.className = e.result==='ok'?'ok':(e.result==='denied'?'bad':''); tr.appendChild(r);
+    tr.appendChild(el('td', e.detail||'')); t.appendChild(tr); });
 }
 if(TOKEN) load();
 </script>

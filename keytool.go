@@ -19,12 +19,12 @@ func authHash(token string) (string, error) { return auth.HashToken(token) }
 
 // runKeytool implements the `keytool` subcommands used during setup:
 //
-//	git-mcp-gateway keytool hash -t <token>              # bcrypt for users.yaml
-//	git-mcp-gateway keytool encrypt -i <pem> -o <out>    # seal a private key into a blob
-//	git-mcp-gateway keytool gen-deploy-key -name <c> -pub <pub.out> -o <priv.age>
-//	                                                     # generate an ed25519 deploy key:
-//	                                                     # prints the authorized_keys line,
-//	                                                     # writes the encrypted private key
+//	git-mcp-gateway keytool hash -t <token>                  # bcrypt for accounts.yaml tokens
+//	git-mcp-gateway keytool encrypt -i <pem> -o <out>        # seal an existing OpenSSH key into a blob
+//	git-mcp-gateway keytool gen-account-key -name <acct> \
+//	                   -pub <pub.out> -o <priv.age>          # generate an ed25519 account key:
+//	                                                           # prints the public key and writes the
+//	                                                           # encrypted private key
 func runKeytool(args []string) {
 	if len(args) == 0 {
 		keytoolUsage()
@@ -70,14 +70,14 @@ func runKeytool(args []string) {
 			fatal("write: %v", err)
 		}
 		fmt.Printf("encrypted key written to %s\n", *out)
-	case "gen-deploy-key":
-		fs := flag.NewFlagSet("gen-deploy-key", flag.ExitOnError)
-		name := fs.String("name", "git-mcp", "key comment")
+	case "gen-account-key":
+		fs := flag.NewFlagSet("gen-account-key", flag.ExitOnError)
+		name := fs.String("name", "git-mcp", "key comment / account name")
 		pubOut := fs.String("pub", "", "where to write the public key (authorized_keys format)")
 		out := fs.String("o", "", "encrypted private key output file (.age)")
 		_ = fs.Parse(args[1:])
 		if *out == "" {
-			fatal("keytool gen-deploy-key: -o required")
+			fatal("keytool gen-account-key: -o required")
 		}
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -121,6 +121,6 @@ func keytoolUsage() {
 	fmt.Fprintln(os.Stderr, `usage:
   git-mcp-gateway keytool hash -t <token>
   git-mcp-gateway keytool encrypt -i <pem-file> -o <encrypted-out>
-  git-mcp-gateway keytool gen-deploy-key -name <comment> -pub <public-out> -o <encrypted-out>`)
+  git-mcp-gateway keytool gen-account-key -name <comment> -pub <public-out> -o <encrypted-out>`)
 	os.Exit(2)
 }

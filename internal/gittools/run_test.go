@@ -2,8 +2,6 @@ package gittools
 
 import (
 	"testing"
-
-	"github.com/local/git-mcp-gateway/internal/config"
 )
 
 func TestCheckRunArgs(t *testing.T) {
@@ -76,48 +74,6 @@ func TestCheckRunArgs(t *testing.T) {
 	for _, a := range denied {
 		if err := CheckRunArgs(a); err == nil {
 			t.Fatalf("expected %v denied", a)
-		}
-	}
-}
-
-func TestRequiredAction(t *testing.T) {
-	cases := []struct {
-		args []string
-		want string
-	}{
-		{[]string{"git", "log", "--oneline"}, config.ActionRead},
-		{[]string{"git", "status"}, config.ActionRead},
-		{[]string{"git", "diff", "--staged"}, config.ActionRead},
-		{[]string{"git", "branch", "-a"}, config.ActionRead},
-		{[]string{"git", "remote", "-v"}, config.ActionRead},
-		{[]string{"git", "pull", "--ff-only"}, config.ActionClone},
-		{[]string{"git", "fetch", "--all"}, config.ActionClone},
-		{[]string{"git", "checkout", "main"}, config.ActionClone},
-		{[]string{"git", "switch", "dev"}, config.ActionClone},
-		{[]string{"git", "add", "-A"}, config.ActionPush},
-		{[]string{"git", "commit", "-m", "x"}, config.ActionPush},
-		{[]string{"git", "push", "origin", "main"}, config.ActionPush},
-		{[]string{"git", "merge", "feature"}, config.ActionPush},
-		{[]string{"git", "rebase", "main"}, config.ActionPush},
-		{[]string{"git", "cherry-pick", "abc123"}, config.ActionPush},
-		{[]string{"git", "revert", "abc123"}, config.ActionPush},
-		{[]string{"git", "stash", "push"}, config.ActionPush},
-		{[]string{"git", "restore", "src/x"}, config.ActionClone},
-		{[]string{"git", "branch", "new-branch"}, config.ActionPush},
-		{[]string{"git", "branch", "-m", "old", "new"}, config.ActionPush},
-		{[]string{"git", "tag", "-l"}, config.ActionRead},
-		{[]string{"git", "tag", "v1"}, config.ActionPush},
-		{[]string{"git", "tag", "-a", "v1", "-m", "x"}, config.ActionPush},
-		{[]string{"git", "stash", "list"}, config.ActionRead},
-		{[]string{"git", "stash", "show"}, config.ActionRead},
-		{[]string{"git", "stash"}, config.ActionPush},
-		// unknown/missing subcommand defaults to read (safety net)
-		{[]string{"git"}, config.ActionRead},
-		{[]string{"git", "unknown-sub"}, config.ActionRead},
-	}
-	for _, c := range cases {
-		if got := RequiredAction(c.args); got != c.want {
-			t.Fatalf("RequiredAction(%v) = %q, want %q", c.args, got, c.want)
 		}
 	}
 }

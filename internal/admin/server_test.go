@@ -15,7 +15,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// newTestAdmin builds an admin.Server over a real hot-reload store.
+// newTestAdmin builds an admin.Server over a real hot-reload store with one
+// account whose key file is a real path.
 func newTestAdmin(t *testing.T) *Server {
 	t.Helper()
 	dir := t.TempDir()
@@ -26,13 +27,14 @@ func newTestAdmin(t *testing.T) *Server {
 		}
 		return string(h)
 	}
-	keyFile := filepath.Join(t.TempDir(), "key-alice.age")
+	keysDir := t.TempDir()
 	files := map[string]string{
-		"server.yaml": "server:\n  addr: \":8443\"\n  session_image: git-mcp-session:local\n  socket_dir: " +
-			filepath.Join(t.TempDir(), "agents") + "\n  audit_file: " + filepath.Join(t.TempDir(), "audit.jsonl") + "\n",
-		"users.yaml":  "users:\n  alice:\n    token_hash: \"" + hash("tok") + "\"\n    name: Alice\n    email: alice@corp.com\nadmin_token_hash: \"" + hash("admin") + "\"\n",
-		"grants.yaml": "credentials:\n  key-alice:\n    repo: org/proj1\n    readonly: false\n    key_file: " + keyFile + "\n  key-bob:\n    repo: org/proj2\n    readonly: false\n    key_file: " + filepath.Join(t.TempDir(), "key-bob.age") + "\ngrants:\n  - user: alice\n    repo: org/proj1\n    actions: [read, clone, push]\n    credential: key-alice\n  - user: alice\n    repo: org/proj2\n    actions: [read]\n    credential: key-bob\n",
-		"repos.yaml":  "workspace_root: " + filepath.Join(t.TempDir(), "ws") + "\nrepos:\n  org/proj1:\n    github: org/proj1\n  org/proj2:\n    github: org/proj2\n",
+		"server.yaml": "server:\n  addr: \":8443\"\n  keys_dir: " + keysDir +
+			"\nworkspace_root: " + t.TempDir() + "\n",
+		"accounts.yaml": "accounts:\n  work:\n    display_name: Alice\n    email: alice@corp.com\n    key_file: " +
+			filepath.Join(keysDir, "work.age") +
+			"\n  personal:\n    display_name: Alice P\n    email: alice@p.com\n    key_file: " +
+			filepath.Join(keysDir, "personal.age") + "\nmcp_token_hash: \"" + hash("tok") + "\"\nadmin_token_hash: \"" + hash("admin") + "\"\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
@@ -54,51 +56,63 @@ func newTestAdmin(t *testing.T) *Server {
 	}
 }
 
-func TestCreateCredentialRejectsBadName(t *testing.T) {
+func TestCreateAccountRejectsBadName(t *testing.T) {
 	s := newTestAdmin(t)
-	for _, name := range []string{"../evil", "a/b", "a\\b", ".hidden"} {
-		body := strings.NewReader(`{"name":"` + name + `","repo":"org/proj1"}`)
-		req := httptest.NewRequest("POST", "/admin/api/credentials", body)
+	for _, name := range []string{"../evil", "a/b", ".hidden"} {
+		body := strings.NewReader(`{"name":"` + name + `","display_name":"X","email":"x@c"}`)
+		req := httptest.NewRequest("POST", "/admin/api/accounts", body)
 		rec := httptest.NewRecorder()
-		s.createCredential(rec, req)
+		s.createAccount(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for name %q, got %d", name, rec.Code)
 		}
 	}
 }
 
-func TestDeleteCredentialRemovesKeyFile(t *testing.T) {
+func TestCreateAccountDuplicateRejected(t *testing.T) {
 	s := newTestAdmin(t)
-	cfg := s.Store.Get()
-	keyFile := cfg.Credentials["key-alice"].KeyFile
+	body := strings.NewReader(`{"name":"work","display_name":"X","email":"x@c"}`)
+	req := httptest.NewRequest("POST", "/admin/api/accounts", body)
+	rec := httptest.NewRecorder()
+	s.createAccount(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate account, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDeleteAccountRemovesKeyFile(t *testing.T) {
+	s := newTestAdmin(t)
+	keyFile := s.Store.Get().Accounts["work"].KeyFile
 	if keyFile == "" {
-		t.Fatal("test config must define a key file for key-alice")
+		t.Fatal("test config must define a key file for work")
 	}
 	if err := os.WriteFile(keyFile, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest("DELETE", "/admin/api/credentials/key-alice", nil)
+	req := httptest.NewRequest("DELETE", "/admin/api/accounts/work", nil)
 	rec := httptest.NewRecorder()
-	s.deleteCredential(rec, req, "key-alice")
+	s.deleteAccount(rec, req, "work")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete failed: %d %s", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(keyFile); !os.IsNotExist(err) {
 		t.Fatalf("key file should be removed, stat err=%v", err)
 	}
-	if _, ok := s.Store.Get().Credentials["key-alice"]; ok {
-		t.Fatal("credential should be gone from config")
+	if _, ok := s.Store.Get().Accounts["work"]; ok {
+		t.Fatal("account should be gone from config")
 	}
 }
 
-func TestUpsertRepoRejectsBadID(t *testing.T) {
+func TestSetRemoteRejectsForeignHost(t *testing.T) {
 	s := newTestAdmin(t)
-	req := httptest.NewRequest("POST", "/admin/api/repos",
-		strings.NewReader(`{"id":"../x","github":"org/proj1"}`))
+	// No git repo exists; even before reaching git, host validation rejects a
+	// non-configured host with 400.
+	body := strings.NewReader(`{"repo":"acme/repo","url":"git@gitlab.com:acme/repo.git"}`)
+	req := httptest.NewRequest("POST", "/admin/api/workspace/remote", body)
 	rec := httptest.NewRecorder()
-	s.upsertRepo(rec, req)
+	s.setRemote(rec, req)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for bad repo id, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for foreign host, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

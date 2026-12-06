@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/local/git-mcp-gateway/internal/config"
 )
 
 // allowlisted git subcommands for run_git. Everything else is rejected.
@@ -34,7 +32,8 @@ var forbiddenArgs = map[string]bool{
 
 // remoteWriteSubcommands mutate the workspace's remote configuration and are
 // never allowed through run_git (a prompt-injected agent must not be able to
-// point origin at an attacker-controlled server).
+// point origin at an attacker-controlled server). Remote changes go through
+// the dedicated git_set_remote tool, which validates the host.
 var remoteWriteSubcommands = map[string]bool{
 	"set-url": true, "add": true, "remove": true, "rm": true, "rename": true,
 	"prune": true, "set-head": true, "set-branches": true,
@@ -126,7 +125,7 @@ func CheckRunArgs(args []string) error {
 			}
 		case "grep":
 			// -O / --open-files-in-pager spawn an external pager command,
-			// which would be arbitrary code execution inside the container.
+			// which would be arbitrary code execution on the host.
 			if a == "-O" || strings.HasPrefix(a, "--open-files-in-pager") {
 				return fmt.Errorf("argument %q is not allowed", a)
 			}
@@ -139,7 +138,7 @@ func CheckRunArgs(args []string) error {
 			// keep git remote read-only: the first non-flag argument selects
 			// the remote subcommand.
 			if !strings.HasPrefix(a, "-") && remoteWriteSubcommands[a] {
-				return fmt.Errorf("git remote %s is not allowed", a)
+				return fmt.Errorf("git remote %s is not allowed (use git_set_remote)", a)
 			}
 		case "stash":
 			// stash clear/drop destroy saved work unconditionally: never
@@ -162,84 +161,6 @@ func CheckRunArgs(args []string) error {
 		}
 	}
 	return nil
-}
-
-// RequiredAction maps an allowlisted git invocation to the grant action it
-// requires: write-style subcommands need push, network/workspace-mutating
-// ones need clone, everything else is read. Used to re-check run_git against
-// the caller's grant, since the tool itself is registered as read.
-func RequiredAction(args []string) string {
-	if len(args) < 2 {
-		return config.ActionRead
-	}
-	switch args[1] {
-	case "add", "commit", "push", "merge", "rebase", "cherry-pick", "revert":
-		return config.ActionPush
-	case "pull", "fetch", "checkout", "switch", "restore":
-		return config.ActionClone
-	case "branch":
-		return branchAction(args)
-	case "tag":
-		return tagAction(args)
-	case "stash":
-		return stashAction(args)
-	default:
-		return config.ActionRead
-	}
-}
-
-// branchAction classifies `git branch`: listing/filtering forms are reads,
-// while naming a branch (create) or renaming is a write.
-func branchAction(args []string) string {
-	listFlags := map[string]bool{
-		"-a": true, "--all": true, "-r": true, "--remotes": true,
-		"-l": true, "--list": true, "-v": true, "-vv": true, "--verbose": true,
-		"--show-current": true, "--contains": true, "--no-contains": true,
-		"--merged": true, "--no-merged": true, "--points-at": true,
-		"--format": true, "--column": true, "--sort": true,
-	}
-	nonFlag := false
-	for _, a := range args[2:] {
-		if listFlags[a] {
-			return config.ActionRead
-		}
-		if !strings.HasPrefix(a, "-") {
-			nonFlag = true
-		}
-	}
-	if nonFlag {
-		return config.ActionPush
-	}
-	return config.ActionRead
-}
-
-// tagAction classifies `git tag`: listing forms are reads, naming a tag
-// (create/annotate) is a write.
-func tagAction(args []string) string {
-	for _, a := range args[2:] {
-		if a == "-l" || a == "--list" {
-			return config.ActionRead
-		}
-		if !strings.HasPrefix(a, "-") {
-			return config.ActionPush
-		}
-	}
-	return config.ActionRead
-}
-
-// stashAction classifies `git stash`: inspecting entries is a read, mutating
-// the working tree (push/pop/apply, or the no-subcommand stash) is a write.
-func stashAction(args []string) string {
-	for _, a := range args[2:] {
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		if a == "list" || a == "show" {
-			return config.ActionRead
-		}
-		return config.ActionPush
-	}
-	return config.ActionPush
 }
 
 // ValidateRefName guards branch/tag names supplied by agents.

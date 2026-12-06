@@ -1,0 +1,26 @@
+# GitHub 账号（每人每平台一把真人账号 SSH 密钥）+ 单操作员令牌。
+#
+# 每个账号 = 一个提交身份 + 一把加密私钥。AI 在每次调用里用 `account` 指明用
+# 哪个账号，密钥始终留在网关，AI 读不到。
+#
+# 生成账号密钥（私钥加密落盘到 keys_dir，公钥登记到 GitHub 账号）：
+#   git-mcp-gateway keytool gen-account-key -name work \
+#     -pub /tmp/work.pub -o /keys/work.age
+# 或直接在管理台“账号与密钥”页创建/导入。
+# 生成 bcrypt 令牌哈希：
+#   git-mcp-gateway keytool hash -t <明文token>
+# 或在管理台“概览”页轮换（明文只显示一次）。
+accounts:
+  work:
+    display_name: Alice Work          # GIT_AUTHOR/COMMITTER_NAME
+    email: alice@work.com             # GIT_AUTHOR/COMMITTER_EMAIL
+    key_file: /keys/work.age          # 用主密钥加密的私钥
+  personal:
+    display_name: Alice
+    email: alice@personal.com
+    key_file: /keys/personal.age
+
+# 单一 MCP 访问令牌（bcrypt 哈希）。AI 客户端用它调用 /mcp。
+mcp_token_hash: "$2a$10$REPLACE_WITH_BCRYPT_HASH"
+# 管理台令牌（与 MCP 令牌分开保管）
+admin_token_hash: "$2a$10$REPLACE_WITH_BCRYPT_HASH"

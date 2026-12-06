@@ -13,16 +13,16 @@ import (
 
 // Event is a single audit record.
 type Event struct {
-	TS         time.Time `json:"ts"`
-	Actor      string    `json:"actor"`
-	ActorType  string    `json:"actor_type"` // user | admin | system
-	Event      string    `json:"event"`      // authn, authz, session, push, tool, agent, config...
-	Repo       string    `json:"repo,omitempty"`
-	Tool       string    `json:"tool,omitempty"`
-	Credential string    `json:"credential,omitempty"`
-	Session    string    `json:"session,omitempty"`
-	Result     string    `json:"result"` // ok | denied | error
-	Detail     string    `json:"detail,omitempty"`
+	TS        time.Time `json:"ts"`
+	Actor     string    `json:"actor"`
+	ActorType string    `json:"actor_type"` // user | admin | system
+	Event     string    `json:"event"`      // authn, authz, session, push, tool, agent, config...
+	Repo      string    `json:"repo,omitempty"`
+	Tool      string    `json:"tool,omitempty"`
+	Account   string    `json:"account,omitempty"`
+	Session   string    `json:"session,omitempty"`
+	Result    string    `json:"result"` // ok | denied | error
+	Detail    string    `json:"detail,omitempty"`
 }
 
 // Logger writes events as JSON lines and keeps the most recent ones in memory.

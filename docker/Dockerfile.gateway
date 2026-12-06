@@ -8,15 +8,20 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/git-mcp-gateway .
 
 # ---- runtime stage ----
+# The gateway runs git directly (no session containers). It needs git + an
+# OpenSSH client and a pinned known_hosts so host-key checking succeeds. The
+# workspace root, keys, agent sockets and audit log are bind mounts.
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates git \
+RUN apk add --no-cache ca-certificates git openssh-client \
   && addgroup -g 1000 gitmcp \
-  && adduser -D -u 1000 -G gitmcp gitmcp
+  && adduser -D -u 1000 -G gitmcp gitmcp \
+  && mkdir -p /home/gitmcp/.ssh \
+  && ssh-keyscan -t ed25519,ecdsa,rsa github.com >> /home/gitmcp/.ssh/known_hosts 2>/dev/null \
+  && chmod 700 /home/gitmcp/.ssh \
+  && chown -R 1000:1000 /home/gitmcp/.ssh
 COPY --from=build /out/git-mcp-gateway /usr/local/bin/git-mcp-gateway
-# The gateway talks to the Docker daemon through the socket mounted at
-# /var/run/docker.sock; in compose the host docker group gid is added via
-# group_add. Workspace root, keys, sockets and audit log are bind mounts.
 USER 1000:1000
+ENV HOME=/home/gitmcp
 EXPOSE 8443
 ENTRYPOINT ["git-mcp-gateway"]
 CMD ["-config", "/etc/git-mcp-gateway"]

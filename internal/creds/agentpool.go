@@ -19,22 +19,18 @@ type NamedKey struct {
 	Key  any
 }
 
-// SessionAgent is a per-session in-memory ssh-agent listening on a UNIX
-// socket. The socket is bind-mounted into the session container; the private
-// keys stay inside the gateway process for the whole agent lifetime.
+// SessionAgent is a per-account in-memory ssh-agent listening on a UNIX
+// socket. The socket is passed to git via SSH_AUTH_SOCK; the private keys
+// stay inside the gateway process for the whole agent lifetime.
 type SessionAgent struct {
 	SessionID string
 	Socket    string
 
-	agent  agent.Agent
-	ln     net.Listener
-	done   chan struct{}
-	closed sync.Once
-	keys   map[string]bool // credential names already added
+	agent agent.Agent
+	ln    net.Listener
+	done  chan struct{}
+	keys  map[string]bool // account names whose key is loaded
 }
-
-// SocketName is the container-side path the socket is mounted at.
-const SocketName = "/ssh-agent/agent.sock"
 
 // AgentPool tracks session agents and their sockets.
 type AgentPool struct {
@@ -127,54 +123,12 @@ func (p *AgentPool) StartSession(sessionID string, keys []NamedKey) (*SessionAge
 	return sa, nil
 }
 
-// MissingKeys returns the credential names not yet loaded into the session
-// agent, so callers only decrypt what is actually needed. When the session
-// agent does not exist yet, every requested name is considered missing.
-func (p *AgentPool) MissingKeys(sessionID string, names []string) []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	sa, ok := p.sessions[sessionID]
-	if !ok {
-		return names
-	}
-	var out []string
-	for _, n := range names {
-		if !sa.keys[n] {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-// CloseSession stops the agent, removes its socket and forgets the session.
-func (p *AgentPool) CloseSession(sessionID string) {
-	p.mu.Lock()
-	sa, ok := p.sessions[sessionID]
-	if ok {
-		delete(p.sessions, sessionID)
-	}
-	p.mu.Unlock()
-	if ok {
-		sa.closed.Do(func() {
-			_ = sa.ln.Close()
-			_ = os.Remove(sa.Socket)
-		})
-	}
-}
-
 // Get returns the session agent, if it exists.
 func (p *AgentPool) Get(sessionID string) (*SessionAgent, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	sa, ok := p.sessions[sessionID]
 	return sa, ok
-}
-
-// SessionCount reports the number of live session agents.
-func (p *AgentPool) SessionCount() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.sessions)
 }
 
 // ParseRawPrivateKey parses an OpenSSH PEM block into a crypto private key.
