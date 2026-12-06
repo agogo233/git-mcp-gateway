@@ -5,3 +5,4 @@ config/server.yaml
 .env
 git-mcp-gateway
 ci-cfg/
+.archify/
